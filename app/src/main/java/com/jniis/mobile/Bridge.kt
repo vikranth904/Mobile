@@ -40,6 +40,7 @@ class Bridge(private var web: WebView) {
     private var listReady = false
     private var directDisabled = false
     var stats = ""
+    var diag = ""
     private var directInfo = ""
 
     init { setup(web) }
@@ -58,6 +59,16 @@ class Bridge(private var web: WebView) {
             }
         }
         w.webChromeClient = object : WebChromeClient() {
+            override fun onJsConfirm(view: WebView, url: String, message: String, result: android.webkit.JsResult): Boolean {
+                diag += " confirm[" + message.take(70) + "]"
+                result.confirm()
+                return true
+            }
+            override fun onJsAlert(view: WebView, url: String, message: String, result: android.webkit.JsResult): Boolean {
+                diag += " alert[" + message.take(70) + "]"
+                result.confirm()
+                return true
+            }
             override fun onCreateWindow(view: WebView, isDialog: Boolean, isUserGesture: Boolean, resultMsg: Message): Boolean {
                 val nw = WebView(view.context)
                 setup(nw)
@@ -302,6 +313,7 @@ class Bridge(private var web: WebView) {
 
     suspend fun openPatient(code: String): PatientPage? {
         expandTables()
+        diag = ""
         val q = JSONObject.quote(code)
         val clicked = jsValue(
             """
@@ -314,8 +326,11 @@ class Bridge(private var web: WebView) {
             return false;
             """.trimIndent()
         )
-        if (clicked != true) return null
-        if (!waitFor("location.href.indexOf('PatientDetails')>-1 && document.querySelector('table')", 25000)) return null
+        if (clicked != true) { diag += " link not found"; return null }
+        if (!waitFor("location.href.indexOf('PatientDetails')>-1 && document.querySelector('table')", 25000)) {
+            diag += " stayed on " + jsValue("return location.pathname")
+            return null
+        }
         delay(1200)
         return PatientPage(readFields(), readTables())
     }

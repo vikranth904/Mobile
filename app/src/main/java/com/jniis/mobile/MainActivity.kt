@@ -254,7 +254,7 @@ class MainActivity : AppCompatActivity() {
         lifecycleScope.launch {
             val pg = bridge.openPatient(p.code)
             busy(false)
-            if (pg == null) { Toast.makeText(this@MainActivity, "Could not open this patient.", Toast.LENGTH_LONG).show(); return@launch }
+            if (pg == null) { Toast.makeText(this@MainActivity, "Could not open this patient." + bridge.diag, Toast.LENGTH_LONG).show(); return@launch }
             treatmentPage = pg
             showPatient("treatment")
         }
