@@ -477,6 +477,8 @@ class Bridge(private var web: WebView, private val cacheDir: File? = null) {
         val nCells = (jsValue("var rows=document.querySelectorAll('#AllPatients tbody tr'); return rows.length? rows[0].cells.length : 0") as? Number)?.toInt() ?: 0
 
         val acts = mutableListOf<Act>()
+        // The site's own "Treatment Ordering" action button (found from its click handler).
+        acts.add(Act("sel", 0, ".treatment_ordering_btn"))
         if (nameIdx >= 0) { acts.add(Act("cell", nameIdx)); acts.add(Act("inner", nameIdx)) }
         val anchors = mutableListOf<Act>()
         for (k in 0 until found.length()) {
@@ -554,7 +556,8 @@ class Bridge(private var web: WebView, private val cacheDir: File? = null) {
                         }
                       }catch(e){report='err '+e;}
                     }
-                    if(kind==='row'){ fire(row); }
+                    if(kind==='sel'){ var sb=row.querySelector('${a.href}'); if(sb) fire(sb); }
+                    else if(kind==='row'){ fire(row); }
                     else if(kind==='cell'){ if(row.cells[n]) fire(row.cells[n]); }
                     else if(kind==='inner'){ var t=row.cells[n]&&(row.cells[n].querySelector('a,span,div,b,font,label')||row.cells[n]); if(t) fire(t); }
                     else { var els2=row.querySelectorAll('a,button,[onclick]'); if(els2[n]) fire(els2[n]); }
@@ -565,7 +568,7 @@ class Bridge(private var web: WebView, private val cacheDir: File? = null) {
                 if (!dumped) { dumped = true; if (rep != "ok") diag += " H:" + rep.take(1500) }
             }
             diag += " ${a.kind}${a.n}"
-            val okLand = waitTreatmentPage(if (direct) 20000 else 6000)
+            val okLand = waitTreatmentPage(if (direct) 20000 else if (a.kind == "sel") 15000 else 6000)
             val info = jsValue("return window.__jn ? {x:window.__jn.xhr.slice(-4),o:window.__jn.open.slice(-2)} : null") as? JSONObject
             if (info != null && (info.optJSONArray("x")?.length() ?: 0) + (info.optJSONArray("o")?.length() ?: 0) > 0) diag += " net:" + info.toString().take(400)
             if (!okLand) continue
