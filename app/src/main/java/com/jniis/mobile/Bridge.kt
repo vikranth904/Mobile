@@ -1,6 +1,9 @@
 package com.jniis.mobile
 
+import android.os.Message
+import android.view.ViewGroup
 import android.webkit.CookieManager
+import android.webkit.WebChromeClient
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import kotlinx.coroutines.CompletableDeferred
@@ -26,17 +29,34 @@ data class PatientPage(val fields: Map<String, String>, val tables: List<Tbl>)
  * Drives the hospital web app inside a WebView that is covered by the native screens.
  * The app only reads what the signed-in doctor can already see in the browser.
  */
-class Bridge(private val web: WebView) {
+class Bridge(private var web: WebView) {
     var base: String = ""
     private var loadWaiter: CompletableDeferred<Unit>? = null
 
-    init {
-        web.settings.javaScriptEnabled = true
-        web.settings.domStorageEnabled = true
+    init { setup(web) }
+
+    /** JINIS opens the patient page in a new tab. The hidden view adopts that new tab so the app can keep reading it. */
+    private fun setup(w: WebView) {
+        w.settings.javaScriptEnabled = true
+        w.settings.domStorageEnabled = true
+        w.settings.setJavaScriptCanOpenWindowsAutomatically(true)
+        w.settings.setSupportMultipleWindows(true)
         CookieManager.getInstance().setAcceptCookie(true)
-        web.webViewClient = object : WebViewClient() {
+        w.webViewClient = object : WebViewClient() {
             override fun onPageFinished(view: WebView?, url: String?) {
                 loadWaiter?.complete(Unit)
+            }
+        }
+        w.webChromeClient = object : WebChromeClient() {
+            override fun onCreateWindow(view: WebView, isDialog: Boolean, isUserGesture: Boolean, resultMsg: Message): Boolean {
+                val nw = WebView(view.context)
+                setup(nw)
+                val parent = view.parent as? ViewGroup
+                parent?.addView(nw, 0, ViewGroup.LayoutParams(-1, -1))
+                web = nw
+                (resultMsg.obj as WebView.WebViewTransport).webView = nw
+                resultMsg.sendToTarget()
+                return true
             }
         }
     }
