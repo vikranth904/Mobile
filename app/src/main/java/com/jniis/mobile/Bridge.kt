@@ -313,8 +313,12 @@ class Bridge(private var web: WebView) {
     // ---- Patient pages ----
 
     suspend fun openPatient(code: String): PatientPage? {
-        expandTables()
         diag = ""
+        if (jsValue("return !!document.querySelector('#AllPatients tbody tr a')") != true) {
+            diag += " (reloaded list)"
+            if (!openList()) { diag += " list not loaded"; return null }
+        }
+        expandTables()
         val q = JSONObject.quote(code)
         val clicked = jsValue(
             """
