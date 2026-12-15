@@ -36,6 +36,7 @@ data class PatientPage(val fields: Map<String, String>, val tables: List<Tbl>)
  */
 class Bridge(private var web: WebView) {
     var base: String = ""
+        set(v) { field = if (v.isEmpty() || v.startsWith("http://") || v.startsWith("https://")) v else "http://" + v }
     private var loadWaiter: CompletableDeferred<Unit>? = null
     private var listReady = false
     private var directDisabled = false
