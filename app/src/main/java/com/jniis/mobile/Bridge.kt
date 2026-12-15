@@ -175,7 +175,7 @@ class Bridge(private var web: WebView, private val cacheDir: File? = null) {
      */
     private suspend fun fetchList(): String {
         navStarted = false
-        web.loadUrl(base + "/Doctors/TreatmentOrdering")
+        web.loadUrl(base + "/Doctors/TreatmentOrdering?r=" + System.currentTimeMillis())
         val t0 = System.currentTimeMillis()
         while (System.currentTimeMillis() - t0 < 25000) {
             if (navStarted) {
@@ -403,7 +403,7 @@ class Bridge(private var web: WebView, private val cacheDir: File? = null) {
 
     // ---- Patient pages ----
 
-    private data class Act(val idx: Int, val href: String, val score: Int, val label: String)
+    private data class Act(val kind: String, val n: Int, val href: String = "", val score: Int = 0)
 
     private fun score(href: String, oc: String, txt: String, name: String): Int {
         val s = (href + " " + oc).lowercase()
@@ -460,50 +460,115 @@ class Bridge(private var web: WebView, private val cacheDir: File? = null) {
         if (found == null) { expandTables(); found = jsValue(findJs) as? JSONArray }
         if (found == null) { diag += " row not found"; return null }
 
+        // Build the list of things to tap, most likely first.
+        val nameIdx = (jsValue(
+            """
+            var code=$q, nm=${JSONObject.quote(name)}.replace(/\s+/g,' ').toLowerCase();
+            var rows=document.querySelectorAll('#AllPatients tbody tr');
+            for(var r=0;r<rows.length;r++){
+              var hit=false;
+              for(var c=0;c<rows[r].cells.length;c++){ if(rows[r].cells[c].textContent.replace(/\s+/g,' ').trim()===code){hit=true;break;} }
+              if(!hit) continue;
+              for(var c=0;c<rows[r].cells.length;c++){ if(nm && rows[r].cells[c].textContent.replace(/\s+/g,' ').toLowerCase().indexOf(nm)>-1) return c; }
+            }
+            return -1;
+            """.trimIndent()
+        ) as? Number)?.toInt() ?: -1
+        val nCells = (jsValue("var rows=document.querySelectorAll('#AllPatients tbody tr'); return rows.length? rows[0].cells.length : 0") as? Number)?.toInt() ?: 0
+
         val acts = mutableListOf<Act>()
+        if (nameIdx >= 0) { acts.add(Act("cell", nameIdx)); acts.add(Act("inner", nameIdx)) }
+        val anchors = mutableListOf<Act>()
         for (k in 0 until found.length()) {
             val o = found.getJSONObject(k)
             val sc = score(o.optString("href"), o.optString("oc"), o.optString("txt"), name)
             diag += " [" + o.optString("txt").take(14) + "->" + o.optString("href").substringAfter("8017").take(48) + "]"
-            if (sc >= 0) acts.add(Act(o.getInt("i"), o.optString("href"), sc, o.optString("txt")))
+            if (sc >= 0) anchors.add(Act("el", o.getInt("i"), o.optString("href"), sc))
         }
-        acts.sortByDescending { it.score }
-        // The website opens the treatment page when the patient NAME is tapped, so try that first;
-        // the row itself is the last resort.
-        if (name.isNotBlank()) acts.add(0, Act(-2, "", 0, "name"))
-        acts.add(Act(-1, "", 0, "row"))
+        anchors.sortByDescending { it.score }
+        acts.addAll(anchors)
+        acts.add(Act("row", 0))
+        for (c in 0 until nCells) if (c != nameIdx) { acts.add(Act("cell", c)); acts.add(Act("inner", c)) }
+
+        val hooks = """
+            var J=window.__jn=window.__jn||{xhr:[],open:[]};
+            if(!window.__jnHooked){
+              window.__jnHooked=true;
+              var xo=XMLHttpRequest.prototype.open;
+              XMLHttpRequest.prototype.open=function(m,u){ try{J.xhr.push(m+' '+String(u).slice(0,90));}catch(e){} return xo.apply(this,arguments); };
+              var go=function(u){ try{J.open.push(String(u).slice(0,120));}catch(e){} location.assign(u); };
+              var stub={closed:false,focus:function(){},close:function(){},document:{write:function(){},writeln:function(){},open:function(){},close:function(){}}};
+              Object.defineProperty(stub,'location',{
+                get:function(){ return {assign:go,replace:go,reload:function(){},toString:function(){return '';},set href(u){go(u);}}; },
+                set:function(u){go(u);}
+              });
+              window.open=function(u){ if(u&&String(u).length>1){go(u);} return stub; };
+            }
+            return 1;
+        """.trimIndent()
 
         var tries = 0
+        var dumped = false
         for (a in acts) {
-            if (tries >= 4) break
+            if (tries >= 7) break
             tries++
-            if (tries > 1) {
-                diag += " retry;"
+            // Only reload the list if the hidden page left it.
+            if (jsValue("return location.pathname.toLowerCase().replace(/\\/+$/,'')==='/doctors/treatmentordering' && !!document.querySelector('#AllPatients tbody tr a')") != true) {
+                diag += " reload;"
                 if (!openList()) { diag += " list not loaded"; return null }
             }
             stage("Opening patient (" + since() + "s)...")
-            val direct = a.href.startsWith("http") && !a.href.endsWith("#")
+            val direct = a.kind == "el" && a.href.startsWith("http") && !a.href.endsWith("#") && !a.href.endsWith("#!")
             if (direct) {
                 navStarted = false
                 web.loadUrl(a.href)
             } else {
+                jsValue(hooks)
                 val js = """
-                    window.open=function(u){location.assign(u);return window;};
                     var code=$q, rows=document.querySelectorAll('#AllPatients tbody tr'), row=null;
                     for(var r=0;r<rows.length&&!row;r++){
                       for(var c=0;c<rows[r].cells.length;c++){ if(rows[r].cells[c].textContent.replace(/\s+/g,' ').trim()===code){row=rows[r];break;} }
                     }
-                    if(!row) return false;
-                    var k=${a.idx};
-                    if(k>=0){ var els=row.querySelectorAll('a,button,[onclick]'); if(!els[k]) return false; els[k].click(); return true; }
-                    if(k===-1){ row.click(); return true; }
-                    var nm=${JSONObject.quote(name)}.toLowerCase();
-                    for(var c=0;c<row.cells.length;c++){ if(nm && row.cells[c].textContent.replace(/\s+/g,' ').toLowerCase().indexOf(nm.replace(/\s+/g,' '))>-1){ var t=row.cells[c].querySelector('a,span,div,b,font')||row.cells[c]; t.click(); return true; } }
-                    return false;
+                    if(!row) return 'norow';
+                    function fire(el){
+                      ['pointerdown','mousedown','touchstart','mouseup','pointerup','touchend','click'].forEach(function(t){
+                        try{ var ev=(t.indexOf('touch')===0)?new Event(t,{bubbles:true,cancelable:true}):new MouseEvent(t,{bubbles:true,cancelable:true,view:window}); el.dispatchEvent(ev);}catch(e){}
+                      });
+                    }
+                    var kind='${a.kind}', n=${a.n};
+                    var report='';
+                    if(!${dumped}){
+                      try{
+                        var $=window.jQuery;
+                        if(!$){report='nojq';} else {
+                          var targets=[row.cells[${if (nameIdx >= 0) nameIdx else 0}], row, row.parentNode, row.parentNode.parentNode, document];
+                          var els=row.querySelectorAll('a,button,[onclick]'); for(var i=0;i<els.length;i++) targets.push(els[i]);
+                          targets.forEach(function(t,ti){
+                            if(!t) return;
+                            var ev=$._data(t,'events'); if(!ev||!ev.click) return;
+                            ev.click.forEach(function(h){
+                              if(h.selector && !(row.querySelector(h.selector)||row.matches(h.selector))) return;
+                              report+='#'+ti+'('+(h.selector||'-')+'):'+String(h.handler).replace(/\s+/g,' ').slice(0,260)+' ';
+                            });
+                          });
+                        }
+                      }catch(e){report='err '+e;}
+                    }
+                    if(kind==='row'){ fire(row); }
+                    else if(kind==='cell'){ if(row.cells[n]) fire(row.cells[n]); }
+                    else if(kind==='inner'){ var t=row.cells[n]&&(row.cells[n].querySelector('a,span,div,b,font,label')||row.cells[n]); if(t) fire(t); }
+                    else { var els2=row.querySelectorAll('a,button,[onclick]'); if(els2[n]) fire(els2[n]); }
+                    return report||'ok';
                 """.trimIndent()
-                if (jsValue(js) != true) continue
+                val rep = jsValue(js) as? String
+                if (rep == null || rep == "norow") { diag += " norow;"; continue }
+                if (!dumped) { dumped = true; if (rep != "ok") diag += " H:" + rep.take(1500) }
             }
-            if (!waitTreatmentPage(if (direct) 20000 else 15000)) continue
+            diag += " ${a.kind}${a.n}"
+            val okLand = waitTreatmentPage(if (direct) 20000 else 6000)
+            val info = jsValue("return window.__jn ? {x:window.__jn.xhr.slice(-4),o:window.__jn.open.slice(-2)} : null") as? JSONObject
+            if (info != null && (info.optJSONArray("x")?.length() ?: 0) + (info.optJSONArray("o")?.length() ?: 0) > 0) diag += " net:" + info.toString().take(400)
+            if (!okLand) continue
             stage("Patient page loaded (" + since() + "s). Reading...")
             waitFor("document.querySelector('table')", 15000)
             waitFor("document.querySelector('#patient_trt_list_table tbody tr')", 6000)
