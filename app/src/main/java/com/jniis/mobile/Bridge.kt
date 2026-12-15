@@ -323,7 +323,8 @@ class Bridge(private var web: WebView) {
 
     suspend fun openPatient(code: String): PatientPage? {
         diag = ""
-        if (jsValue("return !!document.querySelector('#AllPatients tbody tr a')") != true) {
+        t00 = System.currentTimeMillis()
+        if (jsValue("return location.pathname.toLowerCase().replace(/\\/+$/,'')==='/doctors/treatmentordering' && !!document.querySelector('#AllPatients tbody tr a')") != true) {
             diag += " (reloaded list)"
             if (!openList()) { diag += " list not loaded"; return null }
         }
@@ -341,11 +342,13 @@ class Bridge(private var web: WebView) {
             """.trimIndent()
         )
         if (clicked != true) { diag += " link not found"; return null }
+        stage("Opening patient (" + since() + "s)...")
         if (!waitFor("location.href.indexOf('PatientDetails')>-1 && document.querySelector('table')", 25000)) {
             diag += " stayed on " + jsValue("return location.pathname")
             return null
         }
-        delay(1200)
+        stage("Patient page loaded (" + since() + "s). Reading...")
+        waitFor("document.querySelector('#patient_trt_list_table tbody tr')", 6000)
         return PatientPage(readFields(), readTables())
     }
 
@@ -357,7 +360,7 @@ class Bridge(private var web: WebView) {
         ) as? String ?: return null
         load(ok)
         if (!waitFor("document.querySelector('#AllPatientsProgressChart')", 25000)) return null
-        delay(1200)
+        waitFor("document.querySelector('#AllPatientsProgressChart tbody tr')", 6000)
         return PatientPage(readFields(), readTables())
     }
 
