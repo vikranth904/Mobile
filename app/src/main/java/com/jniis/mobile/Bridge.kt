@@ -32,6 +32,7 @@ data class PatientPage(val fields: Map<String, String>, val tables: List<Tbl>)
 class Bridge(private var web: WebView) {
     var base: String = ""
     private var loadWaiter: CompletableDeferred<Unit>? = null
+    private var listReady = false
 
     init { setup(web) }
 
@@ -39,6 +40,7 @@ class Bridge(private var web: WebView) {
     private fun setup(w: WebView) {
         w.settings.javaScriptEnabled = true
         w.settings.domStorageEnabled = true
+        w.settings.setBlockNetworkImage(true)
         w.settings.setJavaScriptCanOpenWindowsAutomatically(true)
         w.settings.setSupportMultipleWindows(true)
         CookieManager.getInstance().setAcceptCookie(true)
@@ -83,7 +85,7 @@ class Bridge(private var web: WebView) {
         val end = System.currentTimeMillis() + ms
         while (System.currentTimeMillis() < end) {
             if (jsValue("return !!($cond)") == true) return true
-            delay(400)
+            delay(150)
         }
         return false
     }
@@ -91,8 +93,10 @@ class Bridge(private var web: WebView) {
     /** Returns true when a signed-in session already exists. */
     suspend fun hasSession(): Boolean {
         load("/Doctors/TreatmentOrdering")
-        delay(800)
-        return jsValue("return !document.querySelector('input[type=password]') && !!document.querySelector('#AllPatients')") == true
+        delay(300)
+        val ok = jsValue("return !document.querySelector('input[type=password]') && !!document.querySelector('#AllPatients')") == true
+        listReady = ok
+        return ok
     }
 
     suspend fun login(user: String, pass: String): Boolean {
@@ -121,7 +125,7 @@ class Bridge(private var web: WebView) {
             return 'ok';
             """.trimIndent()
         )
-        delay(1500)
+        delay(300)
         val ok = waitFor("!document.querySelector('input[type=password]')", 20000)
         return ok
     }
@@ -135,7 +139,7 @@ class Bridge(private var web: WebView) {
         jsValue(
             "if(window.jQuery&&jQuery.fn.dataTable){jQuery('table.dataTable').each(function(){try{jQuery(this).DataTable().page.len(-1).draw();}catch(e){}});} return 1;"
         )
-        delay(400)
+        delay(250)
     }
 
     private suspend fun readTables(): List<Tbl> {
@@ -208,7 +212,7 @@ class Bridge(private var web: WebView) {
     }
 
     suspend fun openList(): Boolean {
-        load("/Doctors/TreatmentOrdering")
+        if (listReady) listReady = false else load("/Doctors/TreatmentOrdering")
         return waitFor("document.querySelector('#AllPatients')", 20000)
     }
 
