@@ -1,15 +1,21 @@
 package com.jniis.mobile
 
+import android.graphics.Bitmap
 import android.os.Message
 import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayInputStream
+import java.io.File
 import java.net.HttpURLConnection
+import java.security.MessageDigest
 import java.net.URL
 import java.net.URLEncoder
 import kotlinx.coroutines.delay
@@ -34,7 +40,7 @@ data class PatientPage(val fields: Map<String, String>, val tables: List<Tbl>)
  * Drives the hospital web app inside a WebView that is covered by the native screens.
  * The app only reads what the signed-in doctor can already see in the browser.
  */
-class Bridge(private var web: WebView) {
+class Bridge(private var web: WebView, private val cacheDir: File? = null) {
     var base: String = ""
         set(v) { field = if (v.isEmpty() || v.startsWith("http://") || v.startsWith("https://")) v else "http://" + v }
     private var loadWaiter: CompletableDeferred<Unit>? = null
@@ -59,6 +65,10 @@ class Bridge(private var web: WebView) {
         w.settings.setSupportMultipleWindows(true)
         CookieManager.getInstance().setAcceptCookie(true)
         w.webViewClient = object : WebViewClient() {
+            override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
+                return try { if (request != null) intercept(request) else null } catch (e: Exception) { null }
+            }
+            override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) { navStarted = true }
             override fun onPageFinished(view: WebView?, url: String?) {
                 loadWaiter?.complete(Unit)
             }
@@ -85,6 +95,42 @@ class Bridge(private var web: WebView) {
                 return true
             }
         }
+    }
+
+    @Volatile private var navStarted = false
+
+    private val blockExt = listOf(".png", ".jpg", ".jpeg", ".gif", ".svg", ".ico", ".webp", ".bmp",
+        ".woff", ".woff2", ".ttf", ".eot", ".otf", ".css", ".mp4", ".mp3")
+
+    /** The hidden page needs no pictures, fonts or styling; script files are kept on disk so they are not downloaded again. */
+    private fun intercept(req: WebResourceRequest): WebResourceResponse? {
+        if (!req.method.equals("GET", true)) return null
+        val path = req.url.path?.lowercase() ?: return null
+        if (blockExt.any { path.endsWith(it) }) {
+            val mime = if (path.endsWith(".css")) "text/css" else "text/plain"
+            return WebResourceResponse(mime, "utf-8", ByteArrayInputStream(ByteArray(0)))
+        }
+        if (path.endsWith(".js") && cacheDir != null) return cachedScript(req.url.toString())
+        return null
+    }
+
+    private fun cachedScript(u: String): WebResourceResponse? {
+        val dir = File(cacheDir, "js").apply { mkdirs() }
+        val key = MessageDigest.getInstance("MD5").digest(u.toByteArray()).joinToString("") { "%02x".format(it) }
+        val f = File(dir, "$key.js")
+        if (f.exists() && System.currentTimeMillis() - f.lastModified() < 12L * 3600 * 1000)
+            return WebResourceResponse("application/javascript", "utf-8", f.inputStream())
+        val c = URL(u).openConnection() as HttpURLConnection
+        try {
+            c.instanceFollowRedirects = false
+            c.connectTimeout = 10000; c.readTimeout = 20000
+            CookieManager.getInstance().getCookie(u)?.let { c.setRequestProperty("Cookie", it) }
+            val type = c.contentType?.lowercase() ?: ""
+            if (c.responseCode != 200 || !(type.contains("javascript") || type.contains("ecmascript"))) return null
+            val bytes = c.inputStream.use { it.readBytes() }
+            val tmp = File(dir, "$key.tmp"); tmp.writeBytes(bytes); tmp.renameTo(f)
+            return WebResourceResponse("application/javascript", "utf-8", ByteArrayInputStream(bytes))
+        } finally { c.disconnect() }
     }
 
     suspend fun load(path: String) {
@@ -123,11 +169,37 @@ class Bridge(private var web: WebView) {
         return false
     }
 
+    /**
+     * Loads the patient list and returns as soon as its rows are on screen, without waiting for the
+     * rest of the page (fonts, trackers...) to finish. Returns "list", "login" or "fail".
+     */
+    private suspend fun fetchList(): String {
+        navStarted = false
+        web.loadUrl(base + "/Doctors/TreatmentOrdering")
+        val t0 = System.currentTimeMillis()
+        while (System.currentTimeMillis() - t0 < 25000) {
+            if (navStarted) {
+                val st = jsValue(
+                    """
+                    if(document.querySelector('input[type=password]')) return 'login';
+                    var t=document.querySelector('#AllPatients'); if(!t) return '';
+                    var e=t.querySelector('tbody td.dataTables_empty');
+                    if(t.querySelector('tbody tr') && !e) return 'list';
+                    if(e) return 'empty'; return '';
+                    """.trimIndent()
+                ) as? String
+                if (st == "list" || (st == "empty" && System.currentTimeMillis() - t0 > 3500)) return "list"
+                if (st == "login") return "login"
+            }
+            delay(120)
+        }
+        return "fail"
+    }
+
     /** Returns true when a signed-in session already exists. */
     suspend fun hasSession(): Boolean {
-        load("/Doctors/TreatmentOrdering")
-        delay(300)
-        val ok = jsValue("return !document.querySelector('input[type=password]') && !!document.querySelector('#AllPatients')") == true
+        t00 = System.currentTimeMillis()
+        val ok = fetchList() == "list"
         listReady = ok
         stage("List page loaded (" + since() + "s total)")
         return ok
@@ -311,9 +383,9 @@ class Bridge(private var web: WebView) {
     }
 
     suspend fun openList(): Boolean {
-        if (listReady) listReady = false else load("/Doctors/TreatmentOrdering")
-        stage("Waiting for patient table (" + since() + "s)")
-        return waitFor("document.querySelector('#AllPatients')", 20000)
+        if (listReady) { listReady = false; return waitFor("document.querySelector('#AllPatients')", 20000) }
+        stage("Loading patient list...")
+        return fetchList() == "list"
     }
 
     suspend fun patients(): List<Patient> {
@@ -331,35 +403,111 @@ class Bridge(private var web: WebView) {
 
     // ---- Patient pages ----
 
-    suspend fun openPatient(code: String): PatientPage? {
+    private data class Act(val idx: Int, val href: String, val score: Int, val label: String)
+
+    private fun score(href: String, oc: String, txt: String, name: String): Int {
+        val s = (href + " " + oc).lowercase()
+        if (s.contains("treatementordering") || s.contains("treatmentorderingpatient")) return 100
+        if (Regex("admission|mrd|casesheet|visit|discharge|psy|dietordering|bulk|logoff").containsMatchIn(s)) return -1
+        var sc = 10
+        if (href.startsWith("http") && !href.endsWith("#")) sc += 5
+        if (name.isNotBlank() && txt.equals(name, true)) sc += 20
+        return sc
+    }
+
+    private suspend fun waitTreatmentPage(ms: Long): Boolean {
+        val end = System.currentTimeMillis() + ms
+        var leftAt = 0L
+        while (System.currentTimeMillis() < end) {
+            val p = ((jsValue("return location.pathname") as? String) ?: "").lowercase()
+            if (p.contains("treatementorderingpatientdetails")) return true
+            val onList = p.trimEnd('/') == "/doctors/treatmentordering"
+            if (!onList && p.isNotEmpty() && p != "blank") {
+                if (leftAt == 0L) leftAt = System.currentTimeMillis()
+                else if (System.currentTimeMillis() - leftAt > 2500) { diag += " landed on $p;"; return false }
+            } else leftAt = 0L
+            delay(150)
+        }
+        diag += " no navigation;"
+        return false
+    }
+
+    suspend fun openPatient(code: String, name: String = ""): PatientPage? {
         diag = ""
         t00 = System.currentTimeMillis()
         if (jsValue("return location.pathname.toLowerCase().replace(/\\/+$/,'')==='/doctors/treatmentordering' && !!document.querySelector('#AllPatients tbody tr a')") != true) {
             diag += " (reloaded list)"
             if (!openList()) { diag += " list not loaded"; return null }
         }
-        expandTables()
         val q = JSONObject.quote(code)
-        val clicked = jsValue(
-            """
-            window.open=function(u){location.assign(u);return window;};
+        val findJs = """
+            var code=$q;
             var rows=document.querySelectorAll('#AllPatients tbody tr');
-            for(var i=0;i<rows.length;i++){
-              var a=rows[i].querySelector('a');
-              if(a && a.textContent.trim()===$q){a.click();return true;}
+            for(var r=0;r<rows.length;r++){
+              var cells=rows[r].cells, hit=false;
+              for(var c=0;c<cells.length;c++){ if(cells[c].textContent.replace(/\s+/g,' ').trim()===code){hit=true;break;} }
+              if(!hit) continue;
+              var els=rows[r].querySelectorAll('a,button,[onclick]'), out=[];
+              for(var i=0;i<els.length;i++){
+                var e=els[i];
+                out.push({i:i,href:(e.tagName==='A'?e.href:''),txt:e.textContent.replace(/\s+/g,' ').trim().slice(0,40),oc:(e.getAttribute('onclick')||'').slice(0,120)});
+              }
+              return out;
             }
-            return false;
-            """.trimIndent()
-        )
-        if (clicked != true) { diag += " link not found"; return null }
-        stage("Opening patient (" + since() + "s)...")
-        if (!waitFor("location.href.indexOf('PatientDetails')>-1 && document.querySelector('table')", 25000)) {
-            diag += " stayed on " + jsValue("return location.pathname")
-            return null
+            return null;
+        """.trimIndent()
+        var found = jsValue(findJs) as? JSONArray
+        if (found == null) { expandTables(); found = jsValue(findJs) as? JSONArray }
+        if (found == null) { diag += " row not found"; return null }
+
+        val acts = mutableListOf<Act>()
+        for (k in 0 until found.length()) {
+            val o = found.getJSONObject(k)
+            val sc = score(o.optString("href"), o.optString("oc"), o.optString("txt"), name)
+            diag += " [" + o.optString("txt").take(14) + "->" + o.optString("href").substringAfter("8017").take(48) + "]"
+            if (sc >= 0) acts.add(Act(o.getInt("i"), o.optString("href"), sc, o.optString("txt")))
         }
-        stage("Patient page loaded (" + since() + "s). Reading...")
-        waitFor("document.querySelector('#patient_trt_list_table tbody tr')", 6000)
-        return PatientPage(readFields(), readTables())
+        acts.sortByDescending { it.score }
+        // last resorts when only admission-type links exist: click the row, then the name cell
+        acts.add(Act(-1, "", 0, "row")); acts.add(Act(-2, "", 0, "name"))
+
+        var tries = 0
+        for (a in acts) {
+            if (tries >= 4) break
+            tries++
+            if (tries > 1) {
+                diag += " retry;"
+                if (!openList()) { diag += " list not loaded"; return null }
+            }
+            stage("Opening patient (" + since() + "s)...")
+            val direct = a.href.startsWith("http") && !a.href.endsWith("#")
+            if (direct) {
+                navStarted = false
+                web.loadUrl(a.href)
+            } else {
+                val js = """
+                    window.open=function(u){location.assign(u);return window;};
+                    var code=$q, rows=document.querySelectorAll('#AllPatients tbody tr'), row=null;
+                    for(var r=0;r<rows.length&&!row;r++){
+                      for(var c=0;c<rows[r].cells.length;c++){ if(rows[r].cells[c].textContent.replace(/\s+/g,' ').trim()===code){row=rows[r];break;} }
+                    }
+                    if(!row) return false;
+                    var k=${a.idx};
+                    if(k>=0){ var els=row.querySelectorAll('a,button,[onclick]'); if(!els[k]) return false; els[k].click(); return true; }
+                    if(k===-1){ row.click(); return true; }
+                    var nm=${JSONObject.quote(name)}.toLowerCase();
+                    for(var c=0;c<row.cells.length;c++){ if(nm && row.cells[c].textContent.toLowerCase().indexOf(nm)>-1){ row.cells[c].click(); return true; } }
+                    return false;
+                """.trimIndent()
+                if (jsValue(js) != true) continue
+            }
+            if (!waitTreatmentPage(if (direct) 20000 else 15000)) continue
+            stage("Patient page loaded (" + since() + "s). Reading...")
+            waitFor("document.querySelector('table')", 15000)
+            waitFor("document.querySelector('#patient_trt_list_table tbody tr')", 6000)
+            return PatientPage(readFields(), readTables())
+        }
+        return null
     }
 
     suspend fun openDiet(): PatientPage? {

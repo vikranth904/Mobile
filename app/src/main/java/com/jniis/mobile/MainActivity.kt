@@ -98,7 +98,7 @@ class MainActivity : AppCompatActivity() {
         stageView = TextView(this).apply { setTextColor(Color.parseColor("#17302B")); textSize = 13f; gravity = Gravity.CENTER; setPadding(dp(24), dp(80), dp(24), 0) }
         root.addView(stageView, FrameLayout.LayoutParams(-1, -2, Gravity.CENTER))
         setContentView(root)
-        bridge = Bridge(web)
+        bridge = Bridge(web, cacheDir)
         bridge.onStage = { stageView.text = it }
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
@@ -259,7 +259,7 @@ class MainActivity : AppCompatActivity() {
         current = p; treatmentPage = null; dietPage = null
         busy(true)
         lifecycleScope.launch {
-            val pg = bridge.openPatient(p.code)
+            val pg = bridge.openPatient(p.code, p.name)
             busy(false)
             if (pg == null) { Toast.makeText(this@MainActivity, "Could not open this patient." + bridge.diag, Toast.LENGTH_LONG).show(); return@launch }
             treatmentPage = pg
