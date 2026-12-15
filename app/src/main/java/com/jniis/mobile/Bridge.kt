@@ -7,6 +7,11 @@ import android.webkit.WebChromeClient
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
@@ -33,6 +38,7 @@ class Bridge(private var web: WebView) {
     var base: String = ""
     private var loadWaiter: CompletableDeferred<Unit>? = null
     private var listReady = false
+    private var directDisabled = false
 
     init { setup(web) }
 
@@ -99,7 +105,59 @@ class Bridge(private var web: WebView) {
         return ok
     }
 
+    /** Fast sign-in: one direct form request instead of loading three pages. Returns true if the server accepted it. */
+    private fun directLogin(user: String, pass: String): Boolean {
+        return try {
+            val jar = linkedMapOf<String, String>()
+            fun grab(c: HttpURLConnection) {
+                for ((k, list) in c.headerFields) {
+                    if (k != null && k.equals("Set-Cookie", true)) {
+                        for (h in list) {
+                            val kv = h.substringBefore(';')
+                            jar[kv.substringBefore('=').trim()] = kv.substringAfter('=')
+                        }
+                    }
+                }
+            }
+            val home = URL("$base/")
+            val g = home.openConnection() as HttpURLConnection
+            g.instanceFollowRedirects = false
+            g.connectTimeout = 10000
+            g.readTimeout = 15000
+            g.responseCode
+            grab(g)
+            g.disconnect()
+
+            val p = home.openConnection() as HttpURLConnection
+            p.instanceFollowRedirects = false
+            p.connectTimeout = 10000
+            p.readTimeout = 15000
+            p.requestMethod = "POST"
+            p.doOutput = true
+            p.setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
+            if (jar.isNotEmpty()) p.setRequestProperty("Cookie", jar.entries.joinToString("; ") { it.key + "=" + it.value })
+            val body = "UserName=" + URLEncoder.encode(user, "UTF-8") + "&Password=" + URLEncoder.encode(pass, "UTF-8")
+            p.outputStream.use { it.write(body.toByteArray()) }
+            val code = p.responseCode
+            grab(p)
+            p.disconnect()
+            if (code in 301..303) {
+                val cm = CookieManager.getInstance()
+                for ((k, v) in jar) cm.setCookie("$base/", "$k=$v; Path=/")
+                cm.flush()
+                true
+            } else false
+        } catch (e: Exception) {
+            false
+        }
+    }
+
     suspend fun login(user: String, pass: String): Boolean {
+        if (!directDisabled) {
+            val got = withContext(Dispatchers.IO) { directLogin(user, pass) }
+            if (got && hasSession()) return true
+            directDisabled = true
+        }
         load("/")
         if (!waitFor("document.querySelector('input[type=password]')", 15000)) {
             return hasSession()
@@ -235,6 +293,7 @@ class Bridge(private var web: WebView) {
         val q = JSONObject.quote(code)
         val clicked = jsValue(
             """
+            window.open=function(u){location.assign(u);return window;};
             var rows=document.querySelectorAll('#AllPatients tbody tr');
             for(var i=0;i<rows.length;i++){
               var a=rows[i].querySelector('a');
