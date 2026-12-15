@@ -159,6 +159,7 @@ class MainActivity : AppCompatActivity() {
     private fun loadList(changeDoctor: Boolean) {
         busy(true)
         lifecycleScope.launch {
+            val tStart = System.currentTimeMillis()
             if (!changeDoctor) {
                 if (!bridge.openList()) { busy(false); showLogin("Could not open the patient list."); return@launch }
                 val d = bridge.doctors(); doctors = d.first; doctorSel = d.second
@@ -168,6 +169,7 @@ class MainActivity : AppCompatActivity() {
             patients = bridge.patients()
             busy(false)
             showList()
+            Toast.makeText(this@MainActivity, bridge.stats + " | list ready " + (System.currentTimeMillis() - tStart) + "ms", Toast.LENGTH_LONG).show()
         }
     }
 

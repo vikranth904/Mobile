@@ -39,6 +39,8 @@ class Bridge(private var web: WebView) {
     private var loadWaiter: CompletableDeferred<Unit>? = null
     private var listReady = false
     private var directDisabled = false
+    var stats = ""
+    private var directInfo = ""
 
     init { setup(web) }
 
@@ -119,6 +121,7 @@ class Bridge(private var web: WebView) {
                     }
                 }
             }
+            val t0 = System.currentTimeMillis()
             val home = URL("$base/")
             val g = home.openConnection() as HttpURLConnection
             g.instanceFollowRedirects = false
@@ -127,6 +130,7 @@ class Bridge(private var web: WebView) {
             g.responseCode
             grab(g)
             g.disconnect()
+            val t1 = System.currentTimeMillis()
 
             val p = home.openConnection() as HttpURLConnection
             p.instanceFollowRedirects = false
@@ -141,6 +145,7 @@ class Bridge(private var web: WebView) {
             val code = p.responseCode
             grab(p)
             p.disconnect()
+            directInfo = "GET " + (t1 - t0) + "ms, POST code " + code + " " + (System.currentTimeMillis() - t1) + "ms"
             if (code in 301..303) {
                 val cm = CookieManager.getInstance()
                 for ((k, v) in jar) cm.setCookie("$base/", "$k=$v; Path=/")
@@ -148,14 +153,21 @@ class Bridge(private var web: WebView) {
                 true
             } else false
         } catch (e: Exception) {
+            directInfo = "error " + e.javaClass.simpleName
             false
         }
     }
 
     suspend fun login(user: String, pass: String): Boolean {
+        val tl = System.currentTimeMillis()
         if (!directDisabled) {
             val got = withContext(Dispatchers.IO) { directLogin(user, pass) }
-            if (got && hasSession()) return true
+            val td = System.currentTimeMillis() - tl
+            if (got && hasSession()) {
+                stats = "FAST login: [" + directInfo + "] request " + td + "ms, list page " + (System.currentTimeMillis() - tl - td) + "ms"
+                return true
+            }
+            stats = "direct failed [" + directInfo + "] -> slow login. "
             directDisabled = true
         }
         load("/")
