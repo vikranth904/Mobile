@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.JNIIS" parent="Theme.AppCompat.Light.NoActionBar">
+        <item name="android:statusBarColor">#0F5E55</item>
+        <item name="android:windowBackground">#F3F6F3</item>
+    </style>
+</resources>
