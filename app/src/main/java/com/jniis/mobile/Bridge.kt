@@ -468,8 +468,10 @@ class Bridge(private var web: WebView, private val cacheDir: File? = null) {
             if (sc >= 0) acts.add(Act(o.getInt("i"), o.optString("href"), sc, o.optString("txt")))
         }
         acts.sortByDescending { it.score }
-        // last resorts when only admission-type links exist: click the row, then the name cell
-        acts.add(Act(-1, "", 0, "row")); acts.add(Act(-2, "", 0, "name"))
+        // The website opens the treatment page when the patient NAME is tapped, so try that first;
+        // the row itself is the last resort.
+        if (name.isNotBlank()) acts.add(0, Act(-2, "", 0, "name"))
+        acts.add(Act(-1, "", 0, "row"))
 
         var tries = 0
         for (a in acts) {
@@ -496,7 +498,7 @@ class Bridge(private var web: WebView, private val cacheDir: File? = null) {
                     if(k>=0){ var els=row.querySelectorAll('a,button,[onclick]'); if(!els[k]) return false; els[k].click(); return true; }
                     if(k===-1){ row.click(); return true; }
                     var nm=${JSONObject.quote(name)}.toLowerCase();
-                    for(var c=0;c<row.cells.length;c++){ if(nm && row.cells[c].textContent.toLowerCase().indexOf(nm)>-1){ row.cells[c].click(); return true; } }
+                    for(var c=0;c<row.cells.length;c++){ if(nm && row.cells[c].textContent.replace(/\s+/g,' ').toLowerCase().indexOf(nm.replace(/\s+/g,' '))>-1){ var t=row.cells[c].querySelector('a,span,div,b,font')||row.cells[c]; t.click(); return true; } }
                     return false;
                 """.trimIndent()
                 if (jsValue(js) != true) continue

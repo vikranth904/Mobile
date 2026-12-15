@@ -261,7 +261,7 @@ class MainActivity : AppCompatActivity() {
         lifecycleScope.launch {
             val pg = bridge.openPatient(p.code, p.name)
             busy(false)
-            if (pg == null) { Toast.makeText(this@MainActivity, "Could not open this patient." + bridge.diag, Toast.LENGTH_LONG).show(); return@launch }
+            if (pg == null) { showError("Could not open this patient", bridge.diag); return@launch }
             treatmentPage = pg
             showPatient("treatment")
         }
@@ -301,6 +301,12 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun showError(title: String, detail: String) {
+        val t = TextView(this).apply { text = detail.trim(); setTextIsSelectable(true); textSize = 12f; setPadding(dp(20), dp(8), dp(20), dp(8)) }
+        android.app.AlertDialog.Builder(this).setTitle(title).setView(ScrollView(this).apply { addView(t) })
+            .setPositiveButton("Close", null).show()
+    }
+
     private fun section(body: LinearLayout, title: String): LinearLayout {
         body.addView(tv(title, 13f, true, MUTED).apply { setPadding(0, dp(8), 0, dp(6)) })
         return card().also { body.addView(it) }
@@ -326,14 +332,41 @@ class MainActivity : AppCompatActivity() {
             val s = section(body, "PRESENT COMPLAINTS")
             t.rows.filter { it.isNotEmpty() }.forEach { r -> s.addView(row(r.getOrElse(0) { "" }, r.drop(1).joinToString(" "))) }
         }
-        pg.tables.firstOrNull { t -> t.heads.any { it.startsWith("TreatmentName") } }?.let { t ->
+        listOf("Medication" to "MEDICATION", "IllenessName" to "ILLNESS", "Provisional Diagnosis" to "PROVISIONAL DIAGNOSIS").forEach { (h, title) ->
+            pg.tables.firstOrNull { t -> t.heads.size == 1 && t.heads[0].startsWith(h) }?.let { t ->
+                val rows = t.rows.filter { r -> r.any { it.isNotBlank() } }
+                if (rows.isNotEmpty()) {
+                    val s = section(body, title)
+                    rows.forEach { r -> s.addView(tv(r.joinToString(" "), 14f, false, INK).apply { setPadding(0, dp(4), 0, dp(4)) }) }
+                }
+            }
+        }
+        // The page also holds a header-only copy of the treatment table; use the real one.
+        (pg.tables.firstOrNull { it.id == "patient_trt_list_table" }
+            ?: pg.tables.filter { t -> t.heads.any { it.startsWith("TreatmentName") } }.maxByOrNull { it.rows.size })?.let { t ->
             fun i(n: String) = t.heads.indexOfFirst { it.startsWith(n) }
             val s = section(body, "TREATMENTS")
-            if (t.rows.isEmpty()) s.addView(tv("No treatments ordered.", 14f, false, MUTED))
-            t.rows.filter { it.size > 4 }.forEach { r ->
+            val rows = t.rows.filter { it.size > 4 }
+            if (rows.isEmpty()) s.addView(tv("No treatments ordered.", 14f, false, MUTED))
+            rows.forEach { r ->
                 fun g(n: String) = r.getOrElse(i(n)) { "" }
                 s.addView(row(g("TreatmentName"), g("Date")))
-                s.addView(tv("${g("FromTime")} – ${g("ToTime")} · ${g("Status")}", 12.5f, false, MUTED))
+                val slots = listOf("Morning", "Noon", "Night").filter { g(it).isNotBlank() && g(it) != "N/A" }.joinToString(" ") { it + ": " + g(it) }
+                s.addView(tv("${g("FromTime")} – ${g("ToTime")} · ${g("Status")}" + (if (slots.isNotBlank()) " · $slots" else ""), 12.5f, false, MUTED))
+                if (g("Remarks").isNotBlank()) s.addView(tv(g("Remarks"), 12.5f, false, MUTED))
+            }
+        }
+        pg.tables.firstOrNull { it.id == "AllPatientsProgressChart" }?.let { t ->
+            val rows = t.rows.filter { it.size > 3 }
+            if (rows.isNotEmpty()) {
+                val s = section(body, "PROGRESS CHART")
+                rows.forEach { r ->
+                    s.addView(tv(r.getOrElse(1) { "" }, 15f, true).apply { setPadding(0, dp(8), 0, dp(2)) })
+                    for (c in 2 until r.size) {
+                        val v = r[c]
+                        if (v.isNotBlank() && v != "N/A") s.addView(tv("${t.heads.getOrElse(c) { "" }}: $v", 13f, false, MUTED))
+                    }
+                }
             }
         }
         body.addView(tv("Adding or cancelling treatments is not in this version. Use the hospital site for that.", 12f, false, MUTED)
