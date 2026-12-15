@@ -94,11 +94,13 @@ class Bridge(private var web: WebView) {
         withTimeoutOrNull(25000) { d.await() }
     }
 
-    private suspend fun rawJs(code: String): String = suspendCancellableCoroutine { c ->
-        web.evaluateJavascript(
-            "JSON.stringify((function(){try{$code}catch(e){return null}})())"
-        ) { r -> c.resume(r ?: "null") }
-    }
+    private suspend fun rawJs(code: String): String = withTimeoutOrNull(6000) {
+        suspendCancellableCoroutine<String> { c ->
+            web.evaluateJavascript(
+                "JSON.stringify((function(){try{$code}catch(e){return null}})())"
+            ) { r -> if (c.isActive) c.resume(r ?: "null") }
+        }
+    } ?: "null"
 
     suspend fun jsValue(code: String): Any? {
         val outer = JSONTokener(rawJs(code)).nextValue()
@@ -107,8 +109,15 @@ class Bridge(private var web: WebView) {
 
     suspend fun waitFor(cond: String, ms: Long = 20000): Boolean {
         val end = System.currentTimeMillis() + ms
+        var lastT = 0L
         while (System.currentTimeMillis() < end) {
             if (jsValue("return !!($cond)") == true) return true
+            val now = System.currentTimeMillis()
+            if (now - lastT > 1000) {
+                lastT = now
+                val path = jsValue("return location.pathname") as? String ?: "(no answer)"
+                stage("Waiting " + since() + "s, page: " + path)
+            }
             delay(150)
         }
         return false
@@ -308,6 +317,7 @@ class Bridge(private var web: WebView) {
     }
 
     suspend fun patients(): List<Patient> {
+        stage("Reading patients (" + since() + "s)...")
         val t = readTables().firstOrNull { it.id == "AllPatients" } ?: return emptyList()
         fun idx(n: String) = t.heads.indexOfFirst { it.startsWith(n) }
         val iS = idx("Status"); val iC = idx("Patient Code"); val iR = idx("Room"); val iN = idx("Patient Name")
