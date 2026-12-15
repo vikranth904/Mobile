@@ -29,6 +29,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var bridge: Bridge
     private lateinit var content: FrameLayout
     private lateinit var busyView: ProgressBar
+    private lateinit var stageView: TextView
     private var patients: List<Patient> = emptyList()
     private var doctors: List<Pair<String, String>> = emptyList()
     private var doctorSel = ""
@@ -73,7 +74,10 @@ class MainActivity : AppCompatActivity() {
             actions.forEach { addView(barButton(it.first, it.second)) }
         }
 
-    private fun busy(on: Boolean) { busyView.visibility = if (on) View.VISIBLE else View.GONE }
+    private fun busy(on: Boolean) {
+        busyView.visibility = if (on) View.VISIBLE else View.GONE
+        if (!on) stageView.text = ""
+    }
 
     private fun show(v: View, name: String) {
         screen = name
@@ -91,8 +95,11 @@ class MainActivity : AppCompatActivity() {
         root.addView(content, FrameLayout.LayoutParams(-1, -1))
         busyView = ProgressBar(this).apply { visibility = View.GONE }
         root.addView(busyView, FrameLayout.LayoutParams(dp(48), dp(48), Gravity.CENTER))
+        stageView = TextView(this).apply { setTextColor(Color.parseColor("#17302B")); textSize = 13f; gravity = Gravity.CENTER; setPadding(dp(24), dp(80), dp(24), 0) }
+        root.addView(stageView, FrameLayout.LayoutParams(-1, -2, Gravity.CENTER))
         setContentView(root)
         bridge = Bridge(web)
+        bridge.onStage = { stageView.text = it }
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {

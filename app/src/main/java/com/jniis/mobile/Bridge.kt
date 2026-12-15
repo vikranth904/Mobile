@@ -41,6 +41,10 @@ class Bridge(private var web: WebView) {
     private var listReady = false
     private var directDisabled = false
     var stats = ""
+    var onStage: (String) -> Unit = {}
+    private var t00 = 0L
+    private fun stage(s: String) { onStage(s) }
+    private fun since() = ((System.currentTimeMillis() - t00) / 100) / 10.0
     var diag = ""
     private var directInfo = ""
 
@@ -116,6 +120,7 @@ class Bridge(private var web: WebView) {
         delay(300)
         val ok = jsValue("return !document.querySelector('input[type=password]') && !!document.querySelector('#AllPatients')") == true
         listReady = ok
+        stage("List page loaded (" + since() + "s total)")
         return ok
     }
 
@@ -172,9 +177,12 @@ class Bridge(private var web: WebView) {
 
     suspend fun login(user: String, pass: String): Boolean {
         val tl = System.currentTimeMillis()
+        t00 = tl
+        stage("Signing in...")
         if (!directDisabled) {
             val got = withContext(Dispatchers.IO) { directLogin(user, pass) }
             val td = System.currentTimeMillis() - tl
+            stage("Sign-in request done (" + since() + "s). Loading list page...")
             if (got && hasSession()) {
                 stats = "FAST login: [" + directInfo + "] request " + td + "ms, list page " + (System.currentTimeMillis() - tl - td) + "ms"
                 return true
@@ -295,6 +303,7 @@ class Bridge(private var web: WebView) {
 
     suspend fun openList(): Boolean {
         if (listReady) listReady = false else load("/Doctors/TreatmentOrdering")
+        stage("Waiting for patient table (" + since() + "s)")
         return waitFor("document.querySelector('#AllPatients')", 20000)
     }
 
