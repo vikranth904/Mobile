@@ -852,7 +852,7 @@ class MainActivity : AppCompatActivity() {
         lifecycleScope.launch {
             // Start from a clean copy of the page so nothing else is staged.
             bridge.backToTreatment()
-            val st = bridge.stageTreatment(addDate, pick.value, addM, addN, addG, addNote)
+            val st = bridge.stageTreatment(addDate, pick.value, pick.text, addM, addN, addG, addNote)
             busy(false)
             if (!st.ok) {
                 showError("Not added", st.message)

@@ -624,22 +624,36 @@ class Bridge(private var web: WebView, private val cacheDir: File? = null) {
      * Fills the site's own booking form on a freshly loaded patient page and reads the staged row back.
      * Nothing is saved here.
      */
-    suspend fun stageTreatment(date: String, value: String, morning: Boolean, noon: Boolean, night: Boolean, note: String): Staged {
+    suspend fun stageTreatment(date: String, value: String, text: String, morning: Boolean, noon: Boolean, night: Boolean, note: String): Staged {
         val d = JSONObject.quote(date); val v = JSONObject.quote(value); val n = JSONObject.quote(note)
         val set = jsValue(
             """
             var log=[];
             var d=document.getElementById('order_date'); if(!d) return 'ERR: order date box missing';
-            try{ d.value=$d; if(window.jQuery){ jQuery(d).trigger('input').trigger('change'); } }catch(e){ log.push('date '+e.message); }
+            try{
+              var parts=$d.split('/'); var dt=new Date(+parts[2],+parts[1]-1,+parts[0]);
+              if(window.jQuery && jQuery.fn.datepicker){ try{ jQuery(d).datepicker('setDate',dt); }catch(e1){ log.push('picker '+e1.message); } }
+              if(!d.value){ d.value=$d; }
+              if(window.jQuery){ jQuery(d).trigger('input').trigger('change'); }
+            }catch(e){ log.push('date '+e.message); }
             var s=document.getElementById('treatmentList'); if(!s) return 'ERR: treatment list missing';
             try{
               s.value=$v;
               if(window.jQuery){ jQuery(s).trigger('change'); } else { s.dispatchEvent(new Event('change',{bubbles:true})); }
-            }catch(e){ return 'ERR: treatment select '+e.message; }
+            }catch(e){ return 'ERR: treatment select '+e.message+' @ '+String(e.stack).replace(/\\s+/g,' ').slice(0,250); }
             return 'ok'+(log.length?' ('+log.join('; ')+')':'');
             """.trimIndent()
         ) as? String ?: "ERR: no answer from the page"
-        if (!set.startsWith("ok")) return Staged(false, emptyList(), "The treatment form could not be filled ($set).\n\n" + diag())
+        if (!set.startsWith("ok")) {
+            // The site's own handler threw. It may still have added the row; if not, use the dropdown like a person would.
+            var rowsNow = waitFor("document.querySelectorAll('.tbody_treatmentLists tr').length>0", 2500)
+            if (!rowsNow) {
+                val ui = uiPickTreatment(text)
+                rowsNow = waitFor("document.querySelectorAll('.tbody_treatmentLists tr').length>0", 8000)
+                if (!rowsNow) return Staged(false, emptyList(),
+                    "The treatment form could not be filled ($set; dropdown: $ui).\n\n" + diag() + "\n\nHandler: " + handlerInfo())
+            }
+        }
         val added = waitFor("document.querySelectorAll('.tbody_treatmentLists tr').length>0", 8000)
         if (!added) {
             val dup = jsValue("return /Already exists/i.test(document.body.innerText)") == true
@@ -823,6 +837,40 @@ class Bridge(private var web: WebView, private val cacheDir: File? = null) {
         delay(1500)
         return true
     }
+
+    private suspend fun uiPickTreatment(text: String): String {
+        val t = JSONObject.quote(text)
+        val open = jsValue(
+            """
+            var s=document.getElementById('treatmentList');
+            var c=s&&s.nextElementSibling&&s.nextElementSibling.querySelector('.select2-selection');
+            if(!c) return 'no dropdown';
+            ['mousedown','mouseup','click'].forEach(function(n){c.dispatchEvent(new MouseEvent(n,{bubbles:true,cancelable:true,view:window}));});
+            return 'opened';
+            """.trimIndent()
+        )
+        delay(600)
+        val pick = jsValue(
+            """
+            var want=$t.replace(/\s+/g,' ').trim().toLowerCase();
+            var items=[].slice.call(document.querySelectorAll('.select2-results__option'));
+            var it=items.filter(function(i){return i.textContent.replace(/\s+/g,' ').trim().toLowerCase()===want;})[0];
+            if(!it) return 'item not found among '+items.length;
+            ['mouseenter','mouseover','mousedown','mouseup','click'].forEach(function(n){it.dispatchEvent(new MouseEvent(n,{bubbles:true,cancelable:true,view:window}));});
+            return 'picked';
+            """.trimIndent()
+        )
+        return "$open/$pick"
+    }
+
+    private suspend fun handlerInfo(): String = (jsValue(
+        """
+        var s=document.getElementById('treatmentList');
+        var ev=(window.jQuery&&jQuery._data)?jQuery._data(s,'events'):null; var out=[];
+        if(ev){ Object.keys(ev).forEach(function(k){ ev[k].forEach(function(h){ out.push(k+': '+String(h.handler).replace(/\s+/g,' ').slice(0,500)); }); }); }
+        return out.join(' || ')||'none bound directly';
+        """.trimIndent()
+    ) as? String) ?: "unknown"
 
     // ---- Slot treatments: read-only preview of what the site shows ----
 
