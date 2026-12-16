@@ -56,6 +56,12 @@ class Bridge(private var web: WebView, private val cacheDir: File? = null) {
 
     init { setup(web) }
 
+    /** The hidden browser view (it may have been replaced when JINIS opened a new tab). */
+    fun view(): WebView = web
+
+    /** Puts the hidden browser back into its read-only helper mode. */
+    fun restore() = setup(web)
+
     /** JINIS opens the patient page in a new tab. The hidden view adopts that new tab so the app can keep reading it. */
     private fun setup(w: WebView) {
         w.settings.javaScriptEnabled = true

@@ -5,13 +5,20 @@ import android.app.DatePickerDialog
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.net.Uri
 import android.os.Bundle
+import android.os.Message
 import android.text.Editable
 import android.text.InputType
 import android.text.TextWatcher
 import android.view.Gravity
 import android.view.View
+import android.webkit.JsResult
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
 import android.webkit.WebView
+import android.webkit.WebViewClient
+import org.json.JSONObject
 import android.widget.*
 import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AppCompatActivity
@@ -50,6 +57,9 @@ class MainActivity : AppCompatActivity() {
     private var treatmentPage: PatientPage? = null
     private var dietPage: PatientPage? = null
     private var dietAll = false
+    private lateinit var liveBar: LinearLayout
+    private var treatUrl = ""
+    private val vpWidths = intArrayOf(980, 700, 520, 0)
 
     // ---------- small view helpers ----------
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
@@ -135,6 +145,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun show(v: View, name: String) {
+        if (screen == "live") leaveLive()
         screen = name
         content.removeAllViews()
         content.addView(v, FrameLayout.LayoutParams(-1, -1))
@@ -163,6 +174,8 @@ class MainActivity : AppCompatActivity() {
             setTextColor(INK); textSize = 13f; gravity = Gravity.CENTER; setPadding(dp(24), dp(80), dp(24), 0)
         }
         root.addView(stageView, FrameLayout.LayoutParams(-1, -2, Gravity.CENTER))
+        buildLiveBar()
+        root.addView(liveBar, FrameLayout.LayoutParams(-1, dp(56), Gravity.BOTTOM))
         setContentView(root)
         bridge = Bridge(web, cacheDir)
         bridge.onStage = { stageView.text = it }
@@ -170,6 +183,7 @@ class MainActivity : AppCompatActivity() {
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
                 when (screen) {
+                    "live" -> backToList()
                     "patient" -> backToList()
                     "add" -> showPatient("treatment")
                     "adddiet" -> showPatient("diet")
@@ -245,6 +259,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun backToList() {
+        if (screen == "live") leaveLive()
         busy(true)
         lifecycleScope.launch {
             bridge.openList()
@@ -363,7 +378,112 @@ class MainActivity : AppCompatActivity() {
             busy(false)
             if (pg == null) { showError("Could not open this patient", bridge.diag); return@launch }
             treatmentPage = pg
-            showPatient("treatment")
+            showLive()
+        }
+    }
+
+    // ---------- The real JINIS page, made phone-friendly ----------
+    private fun buildLiveBar() {
+        liveBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; setBackgroundColor(PRIMARY); visibility = View.GONE
+        }
+        fun btn(label: String, f: () -> Unit) = liveBar.addView(TextView(this).apply {
+            text = label; setTextColor(Color.WHITE); textSize = 14f; setTypeface(typeface, Typeface.BOLD)
+            gravity = Gravity.CENTER; setOnClickListener { f() }
+        }, LinearLayout.LayoutParams(0, -1, 1f))
+        btn("\u25C0 List") { backToList() }
+        btn("Treatment") { if (treatUrl.isNotEmpty()) bridge.view().loadUrl(treatUrl) }
+        btn("Diet") { if (treatUrl.isNotEmpty()) bridge.view().loadUrl(dietUrl()) }
+        btn("Fit") {
+            val prefs = getSharedPreferences("jniis", MODE_PRIVATE)
+            val i = (prefs.getInt("vp", 0) + 1) % vpWidths.size
+            prefs.edit().putInt("vp", i).apply()
+            Toast.makeText(this, if (vpWidths[i] == 0) "Fit: phone width" else "Fit: " + vpWidths[i] + " px page", Toast.LENGTH_SHORT).show()
+            bridge.view().reload()
+        }
+        btn("\u27F3") { bridge.view().reload() }
+    }
+
+    private fun dietUrl(): String =
+        Uri.parse(treatUrl).buildUpon().path("/Doctors/DietOrderingDetails").build().toString()
+
+    private fun showLive() {
+        val v = bridge.view()
+        screen = "live"
+        busy(false)
+        content.visibility = View.GONE
+        liveBar.visibility = View.VISIBLE
+        (v.layoutParams as? FrameLayout.LayoutParams)?.bottomMargin = dp(56)
+        v.requestLayout()
+        treatUrl = v.url ?: ""
+        v.settings.setSupportZoom(true)
+        v.settings.setBuiltInZoomControls(true)
+        v.settings.setDisplayZoomControls(false)
+        v.settings.setUseWideViewPort(true)
+        v.settings.setLoadWithOverviewMode(true)
+        v.settings.setBlockNetworkImage(false)
+        v.webViewClient = object : WebViewClient() {
+            override fun onPageFinished(view: WebView?, url: String?) { injectLive() }
+        }
+        v.webChromeClient = liveChrome()
+        injectLive()
+    }
+
+    private fun leaveLive() {
+        screen = "list"
+        liveBar.visibility = View.GONE
+        content.visibility = View.VISIBLE
+        val v = bridge.view()
+        (v.layoutParams as? FrameLayout.LayoutParams)?.bottomMargin = 0
+        v.settings.setUseWideViewPort(false)
+        v.settings.setLoadWithOverviewMode(false)
+        v.requestLayout()
+        bridge.restore()
+    }
+
+    private fun injectLive() {
+        val w = vpWidths[getSharedPreferences("jniis", MODE_PRIVATE).getInt("vp", 0).coerceIn(0, vpWidths.size - 1)]
+        val f = if (w == 0) 1.0 else w / 412.0
+        fun px(n: Int) = (n * f).toInt().toString() + "px"
+        val css = "input[type=radio],input[type=checkbox]{transform:scale(" + (1.3 * f) + ");margin:" + px(5) + "}" +
+            ".select2-selection{min-height:" + px(40) + "!important}" +
+            ".select2-selection__rendered{line-height:" + px(40) + "!important;font-size:" + px(15) + "!important}" +
+            ".select2-results__option{padding:" + px(10) + "!important;font-size:" + px(15) + "!important}" +
+            "select,input[type=text],input[type=search],input[type=number],textarea{min-height:" + px(38) + ";font-size:" + px(15) + "!important}" +
+            "button,.btn{min-height:" + px(38) + ";font-size:" + px(14) + "!important}" +
+            ".modal-dialog{max-width:96%!important;width:96%!important;margin:4px auto!important}" +
+            ".dataTables_wrapper{overflow-x:auto}"
+        val vp = if (w == 0) "width=device-width, initial-scale=1" else "width=$w"
+        val js = "(function(){var m=document.querySelector('meta[name=viewport]');if(!m){m=document.createElement('meta');m.name='viewport';document.head.appendChild(m);}" +
+            "m.content='" + vp + "';var o=document.getElementById('jnlive');if(o)o.remove();var s=document.createElement('style');s.id='jnlive';" +
+            "s.textContent=" + JSONObject.quote(css) + ";document.head.appendChild(s);})()"
+        bridge.view().evaluateJavascript(js, null)
+    }
+
+    private fun liveChrome() = object : WebChromeClient() {
+        override fun onJsAlert(view: WebView, url: String, message: String, result: JsResult): Boolean {
+            AlertDialog.Builder(this@MainActivity).setMessage(message)
+                .setPositiveButton("OK") { _, _ -> result.confirm() }
+                .setOnCancelListener { result.cancel() }.show()
+            return true
+        }
+        override fun onJsConfirm(view: WebView, url: String, message: String, result: JsResult): Boolean {
+            AlertDialog.Builder(this@MainActivity).setMessage(message)
+                .setPositiveButton("OK") { _, _ -> result.confirm() }
+                .setNegativeButton("Cancel") { _, _ -> result.cancel() }
+                .setOnCancelListener { result.cancel() }.show()
+            return true
+        }
+        override fun onCreateWindow(view: WebView, isDialog: Boolean, isUserGesture: Boolean, resultMsg: Message): Boolean {
+            val t = WebView(this@MainActivity)
+            t.webViewClient = object : WebViewClient() {
+                override fun shouldOverrideUrlLoading(v: WebView, r: WebResourceRequest): Boolean {
+                    bridge.view().loadUrl(r.url.toString()); return true
+                }
+            }
+            (resultMsg.obj as WebView.WebViewTransport).webView = t
+            resultMsg.sendToTarget()
+            return true
         }
     }
 
