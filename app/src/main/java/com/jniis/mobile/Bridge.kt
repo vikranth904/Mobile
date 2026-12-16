@@ -648,14 +648,17 @@ class Bridge(private var web: WebView, private val cacheDir: File? = null) {
             // The site's own handler threw. It may still have added the row; if not, use the dropdown like a person would.
             var rowsNow = waitFor("document.querySelectorAll('.tbody_treatmentLists tr').length>0", 2500)
             if (!rowsNow) {
+                siteConfirmModal()?.let { return Staged(false, emptyList(), "JINIS says: $it\n\nNothing was added.") }
                 val ui = uiPickTreatment(text)
                 rowsNow = waitFor("document.querySelectorAll('.tbody_treatmentLists tr').length>0", 8000)
+                if (!rowsNow) siteConfirmModal()?.let { return Staged(false, emptyList(), "JINIS says: $it\n\nNothing was added.") }
                 if (!rowsNow) return Staged(false, emptyList(),
                     "The treatment form could not be filled ($set; dropdown: $ui).\n\n" + diag() + "\n\nHandler: " + handlerInfo())
             }
         }
         val added = waitFor("document.querySelectorAll('.tbody_treatmentLists tr').length>0", 8000)
         if (!added) {
+            siteConfirmModal()?.let { return Staged(false, emptyList(), "JINIS says: $it\n\nNothing was added.") }
             val dup = jsValue("return /Already exists/i.test(document.body.innerText)") == true
             if (dup) jsValue("var b=document.querySelector('.ConfirmCheckNoTreatmentsAdd_btn'); if(b){b.click();} return 1;")
             return Staged(false, emptyList(),
@@ -862,6 +865,18 @@ class Bridge(private var web: WebView, private val cacheDir: File? = null) {
         )
         return "$open/$pick"
     }
+
+    /** If JINIS popped its "already ordered for that date" confirmation, returns its text and closes it with No. */
+    private suspend fun siteConfirmModal(): String? = jsValue(
+        """
+        var m=document.getElementById('CheckAndConfirmTreatmentsAddModal'); if(!m) return null;
+        var vis=m.classList.contains('show')||m.classList.contains('in')||(getComputedStyle(m).display!=='none'&&m.offsetHeight>0);
+        if(!vis) return null;
+        var txt=m.innerText.replace(/\s+/g,' ').trim().slice(0,300);
+        var b=m.querySelector('.ConfirmCheckNoTreatmentsAdd_btn'); if(b){ b.click(); }
+        return txt||'this treatment is already ordered for that date';
+        """.trimIndent()
+    ) as? String
 
     private suspend fun handlerInfo(): String = (jsValue(
         """
