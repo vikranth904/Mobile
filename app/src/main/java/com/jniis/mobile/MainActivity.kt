@@ -378,7 +378,7 @@ class MainActivity : AppCompatActivity() {
             busy(false)
             if (pg == null) { showError("Could not open this patient", bridge.diag); return@launch }
             treatmentPage = pg
-            showLive()
+            showPatient("treatment")
         }
     }
 
@@ -520,6 +520,10 @@ class MainActivity : AppCompatActivity() {
                     setOnClickListener { startSlotPreview() }
                 }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
             } else addView(primaryButton("Add diet") { startAddDiet() }, LinearLayout.LayoutParams(-1, -2))
+            addView(TextView(this@MainActivity).apply {
+                text = "Open the real JINIS page"; textSize = 13f; setTextColor(PRIMARY); gravity = Gravity.CENTER
+                setPadding(0, dp(12), 0, dp(4)); setOnClickListener { showLive() }
+            }, LinearLayout.LayoutParams(-1, -2))
         })
         show(col, "patient")
     }
