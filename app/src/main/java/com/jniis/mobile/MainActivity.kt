@@ -1,19 +1,25 @@
 package com.jniis.mobile
 
+import android.app.AlertDialog
+import android.app.DatePickerDialog
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
+import android.text.Editable
 import android.text.InputType
+import android.text.TextWatcher
 import android.view.Gravity
 import android.view.View
-import android.view.ViewGroup
 import android.webkit.WebView
 import android.widget.*
 import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.launch
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Locale
 
 private val BG = Color.parseColor("#F3F6F3")
 private val PRIMARY = Color.parseColor("#0F5E55")
@@ -24,6 +30,12 @@ private val OK_BG = Color.parseColor("#DDF3E4")
 private val OK_FG = Color.parseColor("#14603A")
 private val PEND_BG = Color.parseColor("#FCEBD0")
 private val PEND_FG = Color.parseColor("#7A4100")
+private val CHIP_BG = Color.parseColor("#E6EEEA")
+private val CHIP_FG = Color.parseColor("#2B433D")
+private val FOREIGN_BG = Color.parseColor("#E3ECFA")
+private val FOREIGN_FG = Color.parseColor("#1C3F7A")
+private val TRACK = Color.parseColor("#E1EAE6")
+private val ERR = Color.parseColor("#9B1C1C")
 
 class MainActivity : AppCompatActivity() {
     private lateinit var bridge: Bridge
@@ -35,8 +47,16 @@ class MainActivity : AppCompatActivity() {
     private var doctorSel = ""
     private var current: Patient? = null
     private var screen = "login"
+    private var treatmentPage: PatientPage? = null
+    private var dietPage: PatientPage? = null
+    private var dietAll = false
 
+    // ---------- small view helpers ----------
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+
+    private fun rounded(fill: Int, r: Int, stroke: Int = 0) = GradientDrawable().apply {
+        setColor(fill); cornerRadius = dp(r).toFloat(); if (stroke != 0) setStroke(dp(1), stroke)
+    }
 
     private fun tv(text: String, size: Float = 14f, bold: Boolean = false, color: Int = INK): TextView =
         TextView(this).apply {
@@ -44,19 +64,45 @@ class MainActivity : AppCompatActivity() {
             if (bold) setTypeface(typeface, Typeface.BOLD)
         }
 
-    private fun card(): LinearLayout = LinearLayout(this).apply {
-        orientation = LinearLayout.VERTICAL
-        setPadding(dp(14), dp(12), dp(14), dp(12))
-        background = GradientDrawable().apply {
-            setColor(Color.WHITE); cornerRadius = dp(16).toFloat(); setStroke(dp(1), LINE)
-        }
-        layoutParams = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) }
+    private fun chip(text: String, bg: Int = CHIP_BG, fg: Int = CHIP_FG) = tv(text, 12f, true, fg).apply {
+        setPadding(dp(8), dp(4), dp(8), dp(4)); background = rounded(bg, 8)
     }
 
     private fun badge(text: String, bg: Int, fg: Int) = tv(text, 11f, true, fg).apply {
-        setPadding(dp(8), dp(4), dp(8), dp(4))
-        background = GradientDrawable().apply { setColor(bg); cornerRadius = dp(8).toFloat() }
+        setPadding(dp(8), dp(4), dp(8), dp(4)); background = rounded(bg, 8)
     }
+
+    private fun card(): LinearLayout = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        setPadding(dp(14), dp(12), dp(14), dp(12))
+        background = rounded(Color.WHITE, 16, LINE)
+        layoutParams = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) }
+    }
+
+    private fun hbox(vararg v: View): LinearLayout = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+        v.forEachIndexed { i, x ->
+            addView(x, LinearLayout.LayoutParams(-2, -2).apply { if (i > 0) leftMargin = dp(6) })
+        }
+    }
+
+    private fun primaryButton(label: String, onClick: () -> Unit) = Button(this).apply {
+        text = label; isAllCaps = false; setTextColor(Color.WHITE); textSize = 15f
+        setTypeface(typeface, Typeface.BOLD)
+        background = rounded(PRIMARY, 14); minHeight = dp(52); minimumHeight = dp(52)
+        setOnClickListener { onClick() }
+    }
+
+    private fun field(label: String, value: String, onClick: (() -> Unit)? = null): LinearLayout =
+        LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(14), 0, dp(14), 0); minimumHeight = dp(52)
+            background = rounded(Color.WHITE, 12, LINE)
+            addView(tv(label.uppercase(), 11f, true, MUTED).apply { setPadding(0, 0, dp(10), 0) })
+            addView(tv(value, 15f, true), LinearLayout.LayoutParams(0, -2, 1f))
+            if (onClick != null) { addView(tv("›", 20f, true, MUTED)); setOnClickListener { onClick() } }
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) }
+        }
 
     private fun barButton(label: String, onClick: () -> Unit) = Button(this).apply {
         text = label; setTextColor(Color.WHITE); isAllCaps = false
@@ -67,12 +113,21 @@ class MainActivity : AppCompatActivity() {
     private fun bar(title: String, back: (() -> Unit)?, vararg actions: Pair<String, () -> Unit>): LinearLayout =
         LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
-            setBackgroundColor(PRIMARY); setPadding(dp(8), dp(8), dp(8), dp(8))
+            setBackgroundColor(PRIMARY); setPadding(dp(8), dp(10), dp(8), dp(10))
             if (back != null) addView(barButton("‹ Back", back))
-            addView(tv(title, 18f, true, Color.WHITE).apply { setPadding(dp(8), 0, 0, 0) },
-                LinearLayout.LayoutParams(0, -2, 1f))
+            addView(tv(title, 18f, true, Color.WHITE).apply {
+                setPadding(dp(if (back != null) 4 else 12), 0, 0, 0); setSingleLine(); ellipsize = android.text.TextUtils.TruncateAt.END
+            }, LinearLayout.LayoutParams(0, -2, 1f))
             actions.forEach { addView(barButton(it.first, it.second)) }
         }
+
+    private fun fmtDay(s: String): String {
+        val p = s.split("/")
+        if (p.size < 2) return s
+        val m = listOf("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+        val mi = p[1].toIntOrNull() ?: return s
+        return p[0].trimStart('0').ifEmpty { "0" } + " " + m.getOrElse(mi - 1) { p[1] }
+    }
 
     private fun busy(on: Boolean) {
         busyView.visibility = if (on) View.VISIBLE else View.GONE
@@ -85,17 +140,28 @@ class MainActivity : AppCompatActivity() {
         content.addView(v, FrameLayout.LayoutParams(-1, -1))
     }
 
+    private fun showError(title: String, detail: String) {
+        val t = TextView(this).apply {
+            text = detail.trim(); setTextIsSelectable(true); textSize = 12f; setPadding(dp(20), dp(8), dp(20), dp(8))
+        }
+        AlertDialog.Builder(this).setTitle(title).setView(ScrollView(this).apply { addView(t) })
+            .setPositiveButton("Close", null).show()
+    }
+
+    // ---------- lifecycle ----------
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val root = FrameLayout(this)
-        // Hidden web view sits underneath the opaque native screens and is never shown.
+        // The hospital page loads in this view, which is always covered by the native screens.
         val web = WebView(this)
         root.addView(web, FrameLayout.LayoutParams(-1, -1))
         content = FrameLayout(this).apply { setBackgroundColor(BG) }
         root.addView(content, FrameLayout.LayoutParams(-1, -1))
         busyView = ProgressBar(this).apply { visibility = View.GONE }
         root.addView(busyView, FrameLayout.LayoutParams(dp(48), dp(48), Gravity.CENTER))
-        stageView = TextView(this).apply { setTextColor(Color.parseColor("#17302B")); textSize = 13f; gravity = Gravity.CENTER; setPadding(dp(24), dp(80), dp(24), 0) }
+        stageView = TextView(this).apply {
+            setTextColor(INK); textSize = 13f; gravity = Gravity.CENTER; setPadding(dp(24), dp(80), dp(24), 0)
+        }
         root.addView(stageView, FrameLayout.LayoutParams(-1, -2, Gravity.CENTER))
         setContentView(root)
         bridge = Bridge(web, cacheDir)
@@ -103,7 +169,11 @@ class MainActivity : AppCompatActivity() {
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
-                if (screen == "patient") backToList() else finish()
+                when (screen) {
+                    "patient" -> backToList()
+                    "add" -> showPatient("treatment")
+                    else -> finish()
+                }
             }
         })
 
@@ -123,50 +193,44 @@ class MainActivity : AppCompatActivity() {
     private fun showLogin(error: String = "") {
         val prefs = getSharedPreferences("jniis", MODE_PRIVATE)
         val col = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL; setPadding(dp(24), dp(64), dp(24), dp(24))
+            orientation = LinearLayout.VERTICAL; setPadding(dp(24), dp(72), dp(24), dp(24))
         }
-        col.addView(tv("JNIIS", 28f, true, PRIMARY))
+        col.addView(tv("JNIIS", 30f, true, PRIMARY))
         col.addView(tv("Sign in with your hospital login", 14f, false, MUTED).apply { setPadding(0, dp(4), 0, dp(24)) })
-        fun field(hint: String, pwd: Boolean = false) = EditText(this).apply {
-            this.hint = hint; setSingleLine()
-            inputType = if (pwd) InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
-            else InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
-            minHeight = dp(48)
+        fun input(hint: String, type: Int) = EditText(this).apply {
+            this.hint = hint; setSingleLine(); inputType = type
+            setPadding(dp(14), 0, dp(14), 0); minHeight = dp(52)
+            background = rounded(Color.WHITE, 12, LINE)
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) }
         }
-        val server = field("Server address, e.g. http://host:port").apply {
-            setText(prefs.getString("server", "")); inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
-        }
-        val user = field("User name").apply { setText(prefs.getString("user", "")); inputType = InputType.TYPE_CLASS_TEXT }
-        val pass = field("Password", true)
+        val server = input("Server address, e.g. http://host:port", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI)
+            .apply { setText(prefs.getString("server", "")) }
+        val user = input("User name", InputType.TYPE_CLASS_TEXT).apply { setText(prefs.getString("user", "")) }
+        val pass = input("Password", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD)
         col.addView(server); col.addView(user); col.addView(pass)
-        val err = tv(error, 13f, false, Color.parseColor("#9B1C1C")).apply { setPadding(0, dp(8), 0, 0) }
+        val err = tv(error, 13f, false, ERR).apply { setPadding(0, dp(4), 0, dp(8)) }
         col.addView(err)
-        col.addView(Button(this).apply {
-            text = "Sign in"; isAllCaps = false; setTextColor(Color.WHITE); setBackgroundColor(PRIMARY)
-            minHeight = dp(52); minimumHeight = dp(52)
-            setOnClickListener {
-                val s = server.text.toString().trim().trimEnd('/')
-                if (s.isEmpty() || user.text.isNullOrBlank() || pass.text.isNullOrEmpty()) {
-                    err.text = "Fill in all three fields."; return@setOnClickListener
-                }
-                prefs.edit().putString("server", s).putString("user", user.text.toString().trim()).apply()
-                bridge.base = s
-                busy(true)
-                lifecycleScope.launch {
-                    val ok = bridge.login(user.text.toString().trim(), pass.text.toString())
-                    busy(false)
-                    if (ok) loadList(false) else err.text = "Sign in failed. Check the details and try again."
-                }
+        col.addView(primaryButton("Sign in") {
+            val s = server.text.toString().trim().trimEnd('/')
+            if (s.isEmpty() || user.text.isNullOrBlank() || pass.text.isNullOrEmpty()) {
+                err.text = "Fill in all three fields."; return@primaryButton
             }
-        }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(16) })
+            prefs.edit().putString("server", s).putString("user", user.text.toString().trim()).apply()
+            bridge.base = s
+            busy(true)
+            lifecycleScope.launch {
+                val ok = bridge.login(user.text.toString().trim(), pass.text.toString())
+                busy(false)
+                if (ok) loadList(false) else err.text = "Sign in failed. Check the details and try again."
+            }
+        }, LinearLayout.LayoutParams(-1, -2))
         show(ScrollView(this).apply { addView(col) }, "login")
     }
 
-    // ---------- Patient list ----------
+    // ---------- Home: patient list ----------
     private fun loadList(changeDoctor: Boolean) {
         busy(true)
         lifecycleScope.launch {
-            val tStart = System.currentTimeMillis()
             if (!changeDoctor) {
                 if (!bridge.openList()) { busy(false); showLogin("Could not open the patient list."); return@launch }
                 val d = bridge.doctors(); doctors = d.first; doctorSel = d.second
@@ -176,7 +240,6 @@ class MainActivity : AppCompatActivity() {
             patients = bridge.patients()
             busy(false)
             showList()
-            Toast.makeText(this@MainActivity, bridge.stats + " | list ready " + (System.currentTimeMillis() - tStart) + "ms", Toast.LENGTH_LONG).show()
         }
     }
 
@@ -199,7 +262,8 @@ class MainActivity : AppCompatActivity() {
                 busy(true)
                 lifecycleScope.launch { bridge.logout(); busy(false); showLogin() }
             }))
-        val body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(12), dp(16), dp(8)) }
+        val body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(16), dp(16), dp(16)) }
+
         if (doctors.isNotEmpty()) {
             val sp = Spinner(this)
             sp.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, doctors.map { it.second })
@@ -212,37 +276,75 @@ class MainActivity : AppCompatActivity() {
                 }
                 override fun onNothingSelected(p: AdapterView<*>?) {}
             }
-            body.addView(sp)
+            val box = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(14), 0, dp(6), 0); minimumHeight = dp(52)
+                background = rounded(Color.WHITE, 12, LINE)
+                layoutParams = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(12) }
+                addView(tv("DOCTOR", 11f, true, MUTED).apply { setPadding(0, 0, dp(8), 0) })
+                addView(sp, LinearLayout.LayoutParams(0, -2, 1f))
+            }
+            body.addView(box)
         }
+
+        val ordered = patients.count { !it.status.contains("PEND", true) }
+        val pending = patients.size - ordered
+        val sum = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(12) }
+        }
+        fun tile(n: Int, label: String, color: Int, last: Boolean) {
+            val t = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL; setPadding(dp(12), dp(10), dp(12), dp(10))
+                background = rounded(Color.WHITE, 12, LINE)
+                addView(tv("$n", 22f, true, color)); addView(tv(label, 12f, true, MUTED))
+            }
+            sum.addView(t, LinearLayout.LayoutParams(0, -2, 1f).apply { if (!last) rightMargin = dp(8) })
+        }
+        tile(patients.size, "Patients", INK, false); tile(ordered, "Ordered", OK_FG, false); tile(pending, "Pending", PEND_FG, true)
+        body.addView(sum)
+
         val search = EditText(this).apply {
-            hint = "Search name, bed or code"; setSingleLine(); setText(filter); minHeight = dp(48)
+            hint = "Search name, bed or code"; setSingleLine(); setText(filter)
+            setPadding(dp(14), 0, dp(14), 0); minHeight = dp(52); background = rounded(Color.WHITE, 12, LINE)
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(12) }
         }
         body.addView(search)
+
         val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         fun fill(q: String) {
             list.removeAllViews()
             val items = patients.filter {
                 q.isBlank() || it.name.contains(q, true) || it.room.contains(q, true) || it.code.contains(q, true)
             }
-            list.addView(tv("${items.size} patients", 12f, true, MUTED).apply { setPadding(0, dp(8), 0, dp(8)) })
+            if (items.isEmpty()) list.addView(tv("No patients found.", 14f, false, MUTED).apply { setPadding(0, dp(12), 0, 0) })
             items.forEach { p ->
                 val c = card()
+                val pend = p.status.contains("PEND", true)
                 val top = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
                 top.addView(tv(p.name, 16f, true), LinearLayout.LayoutParams(0, -2, 1f))
-                val pend = p.status.contains("PEND", true)
                 top.addView(badge(p.status.ifBlank { "-" }, if (pend) PEND_BG else OK_BG, if (pend) PEND_FG else OK_FG))
                 c.addView(top)
-                c.addView(tv("${p.code} · Bed ${p.room}", 12.5f, false, MUTED))
-                c.addView(tv("${p.days} days · ${p.from} – ${p.to} · ${p.type}", 12.5f, false, MUTED))
-                if (p.trt.isNotBlank() || p.flags.isNotBlank())
-                    c.addView(tv("Pending: ${p.trt}  ${p.flags}".trim(), 12.5f, false, MUTED))
+                c.addView(tv("${p.code} · Bed ${p.room}", 12.5f, false, MUTED).apply { setPadding(0, dp(2), 0, dp(8)) })
+                val foreign = p.type.contains("foreign", true)
+                c.addView(hbox(
+                    chip("${p.days} days"),
+                    chip("${fmtDay(p.from)} – ${fmtDay(p.to)}"),
+                    chip(p.type.ifBlank { "-" }, if (foreign) FOREIGN_BG else CHIP_BG, if (foreign) FOREIGN_FG else CHIP_FG)
+                ))
+                val foot = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+                val pendTxt = "Pending ${p.trt} ${p.flags}".trim()
+                foot.addView(tv(if (p.trt.isNotBlank() || p.flags.isNotBlank()) pendTxt else "", 12.5f, false, MUTED),
+                    LinearLayout.LayoutParams(0, dp(44), 1f).apply { topMargin = dp(2) })
+                foot.addView(tv("Open ›", 14f, true, PRIMARY))
+                c.addView(foot)
                 c.setOnClickListener { openPatient(p) }
                 list.addView(c)
             }
         }
         fill(filter)
-        search.addTextChangedListener(object : android.text.TextWatcher {
-            override fun afterTextChanged(s: android.text.Editable?) { fill(s?.toString() ?: "") }
+        search.addTextChangedListener(object : TextWatcher {
+            override fun afterTextChanged(s: Editable?) { fill(s?.toString() ?: "") }
             override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
             override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
         })
@@ -251,12 +353,9 @@ class MainActivity : AppCompatActivity() {
         show(col, "list")
     }
 
-    // ---------- Patient ----------
-    private var treatmentPage: PatientPage? = null
-    private var dietPage: PatientPage? = null
-
+    // ---------- Patient: treatment entry and diet ----------
     private fun openPatient(p: Patient) {
-        current = p; treatmentPage = null; dietPage = null
+        current = p; treatmentPage = null; dietPage = null; dietAll = false
         busy(true)
         lifecycleScope.launch {
             val pg = bridge.openPatient(p.code, p.name)
@@ -271,20 +370,30 @@ class MainActivity : AppCompatActivity() {
         val p = current ?: return
         val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         col.addView(bar(p.name, { backToList() }))
-        val seg = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(dp(16), dp(12), dp(16), 0) }
-        fun tab(label: String, key: String) = Button(this).apply {
-            text = label; isAllCaps = false; minHeight = dp(48)
-            val on = tab == key
-            setTextColor(if (on) Color.WHITE else PRIMARY)
-            setBackgroundColor(if (on) PRIMARY else Color.WHITE)
-            setOnClickListener { if (!on) switchTab(key) }
+        val track = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; setPadding(dp(4), dp(4), dp(4), dp(4))
+            background = rounded(TRACK, 14)
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { setMargins(dp(16), dp(12), dp(16), 0) }
         }
-        seg.addView(tab("Treatment entry", "treatment"), LinearLayout.LayoutParams(0, -2, 1f))
-        seg.addView(tab("Diet", "diet"), LinearLayout.LayoutParams(0, -2, 1f))
-        col.addView(seg)
+        fun seg(label: String, key: String) {
+            val on = tab == key
+            track.addView(tv(label, 14f, true, if (on) PRIMARY else Color.parseColor("#3A524C")).apply {
+                gravity = Gravity.CENTER; minHeight = dp(44)
+                if (on) background = rounded(Color.WHITE, 10)
+                setOnClickListener { if (!on) switchTab(key) }
+            }, LinearLayout.LayoutParams(0, dp(44), 1f))
+        }
+        seg("Treatment entry", "treatment"); seg("Diet", "diet")
+        col.addView(track)
         val body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(12), dp(16), dp(24)) }
         if (tab == "treatment") renderTreatment(body, p) else renderDiet(body)
         col.addView(ScrollView(this).apply { addView(body) }, LinearLayout.LayoutParams(-1, 0, 1f))
+        if (tab == "treatment") {
+            col.addView(LinearLayout(this).apply {
+                setPadding(dp(16), dp(8), dp(16), dp(16)); setBackgroundColor(BG)
+                addView(primaryButton("Add treatment") { startAddTreatment() }, LinearLayout.LayoutParams(-1, -2))
+            })
+        }
         show(col, "patient")
     }
 
@@ -301,38 +410,49 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun showError(title: String, detail: String) {
-        val t = TextView(this).apply { text = detail.trim(); setTextIsSelectable(true); textSize = 12f; setPadding(dp(20), dp(8), dp(20), dp(8)) }
-        android.app.AlertDialog.Builder(this).setTitle(title).setView(ScrollView(this).apply { addView(t) })
-            .setPositiveButton("Close", null).show()
-    }
-
     private fun section(body: LinearLayout, title: String): LinearLayout {
-        body.addView(tv(title, 13f, true, MUTED).apply { setPadding(0, dp(8), 0, dp(6)) })
+        body.addView(tv(title, 13f, true, MUTED).apply { setPadding(dp(2), dp(8), 0, dp(6)) })
         return card().also { body.addView(it) }
     }
 
-    private fun row(left: String, right: String = ""): LinearLayout = LinearLayout(this).apply {
-        orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(6), 0, dp(6))
-        addView(tv(left, 14f, true), LinearLayout.LayoutParams(0, -2, 1f))
-        if (right.isNotBlank()) addView(tv(right, 12.5f, false, MUTED))
+    private fun kv(label: String, value: String): LinearLayout = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(4), 0, dp(4))
+        addView(tv(label, 13f, true, MUTED), LinearLayout.LayoutParams(dp(96), -2))
+        addView(tv(value, 13.5f, true), LinearLayout.LayoutParams(0, -2, 1f))
     }
 
     private fun renderTreatment(body: LinearLayout, p: Patient) {
         val pg = treatmentPage ?: return
         val f = pg.fields
-        val info = card()
-        info.addView(tv(p.name, 19f, true))
-        info.addView(tv("${p.code} · Bed ${p.room}", 12.5f, false, MUTED))
-        listOf("DoB", "Gender", "From Date", "To Date", "Duration", "Doctor's Name").forEach { k ->
-            f[k]?.let { info.addView(row(k, it)) }
+        val hero = card()
+        hero.addView(tv(p.name, 19f, true))
+        hero.addView(tv("${p.code} · Bed ${p.room}" + (f["Gender"]?.let { " · $it" } ?: ""), 12.5f, false, MUTED).apply { setPadding(0, dp(2), 0, dp(10)) })
+        val grid = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        fun cell(label: String, value: String, last: Boolean) {
+            val c = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL; setPadding(dp(10), dp(8), dp(10), dp(8))
+                background = rounded(Color.parseColor("#F1F6F3"), 10)
+                addView(tv(label, 11f, true, MUTED)); addView(tv(value.ifBlank { "-" }, 13.5f, true))
+            }
+            grid.addView(c, LinearLayout.LayoutParams(0, -2, 1f).apply { if (!last) rightMargin = dp(8) })
         }
-        body.addView(info)
+        cell("From", fmtDay(f["From Date"] ?: p.from), false)
+        cell("To", fmtDay(f["To Date"] ?: p.to), false)
+        cell("Duration", (f["Duration"] ?: p.days) + " days", true)
+        hero.addView(grid)
+        f["Doctor's Name"]?.let { hero.addView(kv("Doctor", it).apply { setPadding(0, dp(10), 0, 0) }) }
+        body.addView(hero)
+
         pg.tables.firstOrNull { t -> t.heads.any { it.startsWith("Complaint") } }?.let { t ->
             val s = section(body, "PRESENT COMPLAINTS")
-            t.rows.filter { it.isNotEmpty() }.forEach { r -> s.addView(row(r.getOrElse(0) { "" }, r.drop(1).joinToString(" "))) }
+            t.rows.filter { it.isNotEmpty() && it[0].isNotBlank() }.forEach { r ->
+                s.addView(hbox(
+                    tv(r.getOrElse(0) { "" }, 14f, true).apply { layoutParams = LinearLayout.LayoutParams(0, -2, 1f) },
+                    tv(r.drop(1).joinToString(" "), 12.5f, false, MUTED)
+                ).apply { setPadding(0, dp(6), 0, dp(6)) })
+            }
         }
-        listOf("Medication" to "MEDICATION", "IllenessName" to "ILLNESS", "Provisional Diagnosis" to "PROVISIONAL DIAGNOSIS").forEach { (h, title) ->
+        listOf("Medication" to "MEDICATION", "IllenessName" to "PAST ILLNESS", "Provisional Diagnosis" to "PROVISIONAL DIAGNOSIS").forEach { (h, title) ->
             pg.tables.firstOrNull { t -> t.heads.size == 1 && t.heads[0].startsWith(h) }?.let { t ->
                 val rows = t.rows.filter { r -> r.any { it.isNotBlank() } }
                 if (rows.isNotEmpty()) {
@@ -341,6 +461,7 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         }
+
         // The page also holds a header-only copy of the treatment table; use the real one.
         (pg.tables.firstOrNull { it.id == "patient_trt_list_table" }
             ?: pg.tables.filter { t -> t.heads.any { it.startsWith("TreatmentName") } }.maxByOrNull { it.rows.size })?.let { t ->
@@ -348,54 +469,239 @@ class MainActivity : AppCompatActivity() {
             val s = section(body, "TREATMENTS")
             val rows = t.rows.filter { it.size > 4 }
             if (rows.isEmpty()) s.addView(tv("No treatments ordered.", 14f, false, MUTED))
+            var lastDate = ""
             rows.forEach { r ->
                 fun g(n: String) = r.getOrElse(i(n)) { "" }
-                s.addView(row(g("TreatmentName"), g("Date")))
-                val slots = listOf("Morning", "Noon", "Night").filter { g(it).isNotBlank() && g(it) != "N/A" }.joinToString(" ") { it + ": " + g(it) }
-                s.addView(tv("${g("FromTime")} – ${g("ToTime")} · ${g("Status")}" + (if (slots.isNotBlank()) " · $slots" else ""), 12.5f, false, MUTED))
-                if (g("Remarks").isNotBlank()) s.addView(tv(g("Remarks"), 12.5f, false, MUTED))
+                val date = g("Date")
+                if (date != lastDate) {
+                    lastDate = date
+                    s.addView(tv(fmtDay(date), 13f, true, PRIMARY).apply { setPadding(0, dp(8), 0, dp(2)) })
+                }
+                val line = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(0, dp(7), 0, dp(7)) }
+                val from = g("FromTime")
+                val timed = from.isNotBlank() && !from.startsWith("12:00 AM")
+                line.addView(tv(if (timed) from else "Slot", 12.5f, true, PRIMARY), LinearLayout.LayoutParams(dp(68), -2))
+                val mid = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+                mid.addView(tv(g("TreatmentName"), 14f, true))
+                val slots = listOf("Morning", "Noon", "Night").filter { g(it).equals("YES", true) }
+                val sub = (if (timed) "${g("FromTime")} – ${g("ToTime")}" else "") + (if (slots.isNotEmpty()) (if (timed) " · " else "") + slots.joinToString(" · ") else "")
+                if (sub.isNotBlank()) mid.addView(tv(sub, 12f, false, MUTED))
+                if (g("Remarks").isNotBlank()) mid.addView(tv(g("Remarks"), 12f, false, MUTED))
+                line.addView(mid, LinearLayout.LayoutParams(0, -2, 1f))
+                val st = g("Status")
+                val pend = st.contains("PEND", true)
+                line.addView(badge(st.ifBlank { "-" }, if (pend) PEND_BG else OK_BG, if (pend) PEND_FG else OK_FG))
+                s.addView(line)
             }
         }
         pg.tables.firstOrNull { it.id == "AllPatientsProgressChart" }?.let { t ->
             val rows = t.rows.filter { it.size > 3 }
-            if (rows.isNotEmpty()) {
-                val s = section(body, "PROGRESS CHART")
-                rows.forEach { r ->
-                    s.addView(tv(r.getOrElse(1) { "" }, 15f, true).apply { setPadding(0, dp(8), 0, dp(2)) })
-                    for (c in 2 until r.size) {
-                        val v = r[c]
-                        if (v.isNotBlank() && v != "N/A") s.addView(tv("${t.heads.getOrElse(c) { "" }}: $v", 13f, false, MUTED))
-                    }
+            if (rows.isNotEmpty()) addDayCards(body, t, rows, "PROGRESS CHART", "treatment")
+        }
+    }
+
+    // ---------- Diet ----------
+    private fun addDayCards(body: LinearLayout, t: Tbl, rows: List<List<String>>, title: String, tab: String) {
+        body.addView(tv(title, 13f, true, MUTED).apply { setPadding(dp(2), dp(8), 0, dp(6)) })
+        val latestFirst = rows.reversed()
+        val shown = if (dietAll || latestFirst.size <= 7) latestFirst else latestFirst.take(7)
+        shown.forEach { r ->
+            val c = card()
+            c.addView(hbox(
+                tv(fmtDay(r.getOrElse(1) { "" }), 15f, true).apply { layoutParams = LinearLayout.LayoutParams(0, -2, 1f) },
+                tv("Day ${r.getOrElse(0) { "" }}", 12f, true, MUTED)
+            ))
+            var any = false
+            for (k in 2 until r.size) {
+                val v = r[k]
+                if (v.isNotBlank() && !v.equals("N/A", true)) {
+                    any = true
+                    c.addView(kv(t.heads.getOrElse(k) { "" }, v))
                 }
             }
+            if (!any) c.addView(tv("Nothing recorded.", 13f, false, MUTED))
+            body.addView(c)
         }
-        body.addView(tv("Adding or cancelling treatments is not in this version. Use the hospital site for that.", 12f, false, MUTED)
-            .apply { setPadding(0, dp(8), 0, 0) })
+        if (!dietAll && latestFirst.size > 7) {
+            body.addView(Button(this).apply {
+                text = "Show earlier days (${latestFirst.size - 7})"; isAllCaps = false; setTextColor(PRIMARY)
+                background = rounded(Color.WHITE, 12, LINE); minHeight = dp(48)
+                setOnClickListener { dietAll = true; showPatient(tab) }
+            })
+        }
     }
 
     private fun renderDiet(body: LinearLayout) {
         val pg = dietPage ?: return
         pg.tables.firstOrNull { it.id == "AllPatientsProgressChart" }?.let { t ->
-            val s = section(body, "PROGRESS CHART")
-            t.rows.filter { it.size > 3 }.forEach { r ->
-                s.addView(tv("${r.getOrElse(1) { "" }}", 15f, true).apply { setPadding(0, dp(8), 0, dp(2)) })
-                for (c in 2 until r.size) {
-                    val v = r[c]
-                    if (v.isNotBlank() && v != "N/A") s.addView(tv("${t.heads.getOrElse(c) { "" }}: $v", 13f, false, MUTED))
-                }
-            }
+            val rows = t.rows.filter { it.size > 3 }
+            if (rows.isEmpty()) {
+                val s = section(body, "PROGRESS CHART"); s.addView(tv("No diet recorded yet.", 14f, false, MUTED))
+            } else addDayCards(body, t, rows, "PROGRESS CHART", "diet")
         }
         pg.tables.firstOrNull { t -> t.heads.any { it.startsWith("DietName") } }?.let { t ->
             fun i(n: String) = t.heads.indexOfFirst { it.startsWith(n) }
             val s = section(body, "GIVEN DIET")
-            if (t.rows.isEmpty()) s.addView(tv("Nothing given yet.", 14f, false, MUTED))
-            t.rows.filter { it.size > 3 }.forEach { r ->
+            val rows = t.rows.filter { it.size > 3 }
+            if (rows.isEmpty()) s.addView(tv("Nothing given yet.", 14f, false, MUTED))
+            rows.forEach { r ->
                 fun g(n: String) = r.getOrElse(i(n)) { "" }
-                s.addView(row(g("DietName"), "${g("Serve Qty")} ${g("Serve UoM")}".trim()))
-                s.addView(tv("${g("Date")} ${g("Time")}".trim(), 12.5f, false, MUTED))
+                s.addView(hbox(
+                    tv(g("DietName"), 14f, true).apply { layoutParams = LinearLayout.LayoutParams(0, -2, 1f) },
+                    chip("${g("Serve Qty")} ${g("Serve UoM")}".trim())
+                ).apply { setPadding(0, dp(7), 0, dp(1)) })
+                s.addView(tv("${fmtDay(g("Date"))} ${g("Time")}".trim(), 12f, false, MUTED).apply { setPadding(0, 0, 0, dp(6)) })
             }
         }
         body.addView(tv("Ordering diet is not in this version. Use the hospital site for that.", 12f, false, MUTED)
             .apply { setPadding(0, dp(8), 0, 0) })
+    }
+
+    // ---------- Add treatment (non-slot) with review before saving ----------
+    private var addOpts: List<Bridge.Opt> = emptyList()
+    private var addDate = ""
+    private var addPick: Bridge.Opt? = null
+    private var addM = false
+    private var addN = false
+    private var addG = false
+    private var addNote = ""
+
+    private fun startAddTreatment() {
+        busy(true)
+        lifecycleScope.launch {
+            val pg = bridge.backToTreatment()
+            if (pg != null) treatmentPage = pg
+            addOpts = if (pg != null) bridge.nonSlotTreatments() else emptyList()
+            busy(false)
+            if (addOpts.isEmpty()) {
+                showError("Cannot add a treatment", "The treatment list could not be read from the hospital page. Use the hospital site for now.")
+                return@launch
+            }
+            addDate = SimpleDateFormat("dd/MM/yyyy", Locale.US).format(Calendar.getInstance().time)
+            addPick = null; addM = false; addN = false; addG = false; addNote = ""
+            showAddForm()
+        }
+    }
+
+    private fun showAddForm() {
+        val p = current ?: return
+        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        col.addView(bar("Add treatment", { showPatient("treatment") }))
+        val body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(16), dp(16), dp(24)) }
+        body.addView(tv(p.name, 16f, true))
+        body.addView(tv("${p.code} · Bed ${p.room}", 12.5f, false, MUTED).apply { setPadding(0, 0, 0, dp(14)) })
+
+        body.addView(field("Order date", addDate) {
+            val parts = addDate.split("/")
+            val cal = Calendar.getInstance()
+            val y = parts.getOrNull(2)?.toIntOrNull() ?: cal.get(Calendar.YEAR)
+            val m = (parts.getOrNull(1)?.toIntOrNull() ?: (cal.get(Calendar.MONTH) + 1)) - 1
+            val d = parts.getOrNull(0)?.toIntOrNull() ?: cal.get(Calendar.DAY_OF_MONTH)
+            DatePickerDialog(this, { _, yy, mm, dd -> addDate = String.format(Locale.US, "%02d/%02d/%04d", dd, mm + 1, yy); showAddForm() }, y, m, d).show()
+        })
+        body.addView(field("Treatment", addPick?.text ?: "Choose treatment") { pickTreatment() })
+
+        body.addView(tv("TIME OF DAY", 12f, true, MUTED).apply { setPadding(dp(2), dp(4), 0, dp(6)) })
+        val boxes = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        fun cb(label: String, on: Boolean, set: (Boolean) -> Unit) {
+            boxes.addView(CheckBox(this).apply {
+                text = label; isChecked = on; setTextColor(INK); minHeight = dp(48)
+                setOnCheckedChangeListener { _, v -> set(v) }
+            }, LinearLayout.LayoutParams(0, -2, 1f))
+        }
+        cb("Morning", addM) { addM = it }; cb("Noon", addN) { addN = it }; cb("Night", addG) { addG = it }
+        body.addView(boxes)
+
+        body.addView(tv("SPECIAL INSTRUCTIONS", 12f, true, MUTED).apply { setPadding(dp(2), dp(10), 0, dp(6)) })
+        val note = EditText(this).apply {
+            setText(addNote); hint = "Optional"; setPadding(dp(14), dp(10), dp(14), dp(10)); minHeight = dp(52)
+            background = rounded(Color.WHITE, 12, LINE)
+            addTextChangedListener(object : TextWatcher {
+                override fun afterTextChanged(s: Editable?) { addNote = s?.toString() ?: "" }
+                override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+                override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            })
+        }
+        body.addView(note, LinearLayout.LayoutParams(-1, -2))
+        body.addView(tv("Nothing is saved yet. You will see exactly what the hospital system has staged and confirm it first.", 12f, false, MUTED)
+            .apply { setPadding(0, dp(14), 0, dp(10)) })
+        body.addView(primaryButton("Review") { reviewTreatment() }, LinearLayout.LayoutParams(-1, -2))
+        col.addView(ScrollView(this).apply { addView(body) }, LinearLayout.LayoutParams(-1, 0, 1f))
+        show(col, "add")
+    }
+
+    private fun pickTreatment() {
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(8), dp(16), 0) }
+        val q = EditText(this).apply { hint = "Search treatment"; setSingleLine() }
+        val lv = ListView(this)
+        var shown = addOpts
+        fun refill(s: String) {
+            shown = addOpts.filter { s.isBlank() || it.text.contains(s, true) }
+            lv.adapter = ArrayAdapter(this, android.R.layout.simple_list_item_1, shown.map { it.text })
+        }
+        refill("")
+        q.addTextChangedListener(object : TextWatcher {
+            override fun afterTextChanged(s: Editable?) { refill(s?.toString() ?: "") }
+            override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+        })
+        box.addView(q); box.addView(lv, LinearLayout.LayoutParams(-1, dp(360)))
+        val dlg = AlertDialog.Builder(this).setTitle("Treatment").setView(box).setNegativeButton("Cancel", null).create()
+        lv.setOnItemClickListener { _, _, pos, _ -> addPick = shown[pos]; dlg.dismiss(); showAddForm() }
+        dlg.show()
+    }
+
+    private fun reviewTreatment() {
+        val pick = addPick
+        if (pick == null) { Toast.makeText(this, "Choose a treatment first.", Toast.LENGTH_SHORT).show(); return }
+        if (!Regex("\\d{2}/\\d{2}/\\d{4}").matches(addDate)) { Toast.makeText(this, "Check the order date.", Toast.LENGTH_SHORT).show(); return }
+        val p = current ?: return
+        busy(true)
+        lifecycleScope.launch {
+            // Start from a clean copy of the page so nothing else is staged.
+            bridge.backToTreatment()
+            val st = bridge.stageTreatment(addDate, pick.value, addM, addN, addG, addNote)
+            busy(false)
+            if (!st.ok) {
+                showError("Not added", st.message)
+                bridge.backToTreatment()
+                return@launch
+            }
+            val msg = "Patient: ${p.name} (${p.code})\nOrder date: $addDate\n\n" + st.lines.joinToString("\n") +
+                "\n\nThis is how the hospital system has staged it. Save it only if it is correct."
+            AlertDialog.Builder(this@MainActivity).setTitle("Check before saving").setMessage(msg).setCancelable(false)
+                .setPositiveButton("Save order") { _, _ -> saveTreatment(pick) }
+                .setNegativeButton("Cancel") { _, _ ->
+                    busy(true)
+                    lifecycleScope.launch { bridge.backToTreatment(); busy(false); showAddForm() }
+                }.show()
+        }
+    }
+
+    private fun countOnDate(pg: PatientPage?, date: String): Int {
+        val t = pg?.tables?.firstOrNull { it.id == "patient_trt_list_table" } ?: return 0
+        val i = t.heads.indexOfFirst { it.startsWith("Date") }
+        return t.rows.count { it.size > 4 && it.getOrElse(i) { "" } == date }
+    }
+
+    private fun saveTreatment(pick: Bridge.Opt) {
+        val before = countOnDate(treatmentPage, addDate)
+        busy(true)
+        lifecycleScope.launch {
+            val pressed = bridge.saveStaged()
+            val pg = bridge.backToTreatment()
+            busy(false)
+            if (pg != null) treatmentPage = pg
+            val after = countOnDate(pg, addDate)
+            val ok = pressed && after > before
+            showPatient("treatment")
+            AlertDialog.Builder(this@MainActivity)
+                .setTitle(if (ok) "Saved" else "Please check on the hospital site")
+                .setMessage(
+                    if (ok) "${pick.text} is now in this patient's list for $addDate."
+                    else "I could not confirm that the treatment was saved. Open the hospital site and check this patient before ordering again, so it is not ordered twice."
+                )
+                .setPositiveButton("OK", null).show()
+        }
     }
 }

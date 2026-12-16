@@ -38,7 +38,7 @@ data class PatientPage(val fields: Map<String, String>, val tables: List<Tbl>)
 
 /**
  * Drives the hospital web app inside a WebView that is covered by the native screens.
- * The app only reads what the signed-in doctor can already see in the browser.
+ * It reads what the signed-in doctor can see, and saves a treatment only after the doctor confirms it on a review screen.
  */
 class Bridge(private var web: WebView, private val cacheDir: File? = null) {
     var base: String = ""
@@ -600,5 +600,90 @@ class Bridge(private var web: WebView, private val cacheDir: File? = null) {
         if (!waitFor("document.querySelector('#patient_trt_list_table')", 25000)) return null
         delay(1200)
         return PatientPage(readFields(), readTables())
+    }
+
+    // ---- Add treatment (non-slot) ----
+
+    data class Opt(val value: String, val text: String)
+    data class Staged(val ok: Boolean, val lines: List<String>, val message: String = "")
+
+    /** Treatments the doctor can pick in the site's "Non Slot Treatments" list. */
+    suspend fun nonSlotTreatments(): List<Opt> {
+        waitFor("document.querySelector('#treatmentList')", 10000)
+        val v = jsValue(
+            """
+            var s=document.getElementById('treatmentList'); if(!s) return null;
+            return [].map.call(s.options,function(o){return [o.value,o.text.replace(/\s+/g,' ').trim()];})
+              .filter(function(a){return a[0]!=='' && a[1].indexOf('--')!==0;});
+            """.trimIndent()
+        ) as? JSONArray ?: return emptyList()
+        return (0 until v.length()).map { Opt(v.getJSONArray(it).getString(0), v.getJSONArray(it).getString(1)) }
+    }
+
+    /**
+     * Fills the site's own booking form on a freshly loaded patient page and reads the staged row back.
+     * Nothing is saved here.
+     */
+    suspend fun stageTreatment(date: String, value: String, morning: Boolean, noon: Boolean, night: Boolean, note: String): Staged {
+        val d = JSONObject.quote(date); val v = JSONObject.quote(value); val n = JSONObject.quote(note)
+        val set = jsValue(
+            """
+            var d=document.getElementById('order_date'); if(!d) return 'noform';
+            d.value=$d;
+            if(window.jQuery){jQuery(d).trigger('input').trigger('change').trigger('blur');}
+            var s=document.getElementById('treatmentList'); if(!s) return 'noform';
+            s.value=$v;
+            if(window.jQuery){jQuery(s).trigger('change');}else{s.dispatchEvent(new Event('change',{bubbles:true}));}
+            return 'ok';
+            """.trimIndent()
+        )
+        if (set != "ok") return Staged(false, emptyList(), "The treatment form was not found on the page.")
+        val added = waitFor("document.querySelectorAll('.tbody_treatmentLists tr').length>0", 8000)
+        if (!added) {
+            val dup = jsValue("return /Already exists/i.test(document.body.innerText)") == true
+            if (dup) jsValue("var b=document.querySelector('.ConfirmCheckNoTreatmentsAdd_btn'); if(b){b.click();} return 1;")
+            return Staged(false, emptyList(),
+                if (dup) "The site says this treatment already exists for that date. Nothing was added."
+                else "The site did not add the treatment to its list. Nothing was saved.")
+        }
+        val m = morning.toString(); val nn = noon.toString(); val g = night.toString()
+        val rows = jsValue(
+            """
+            var row=document.querySelector('.tbody_treatmentLists tr'); if(!row) return null;
+            var heads=[].map.call(document.querySelectorAll('.treatmentslotList_table thead th'),function(h){return h.textContent.replace(/\s+/g,' ').trim();});
+            function want(h){ if(h==='Morning')return $m; if(h==='Noon')return $nn; if(h==='Night')return $g; return null; }
+            [].forEach.call(row.cells,function(c,i){
+              var h=heads[i]||''; var w=want(h);
+              var cb=c.querySelector('input[type=checkbox]');
+              if(cb && w!==null && cb.checked!==w){ cb.click(); }
+              if(h.indexOf('Spl')===0){
+                var t=c.querySelector('input,textarea');
+                if(t){ t.value=$n; if(window.jQuery){jQuery(t).trigger('input').trigger('change');} }
+              }
+            });
+            return [].map.call(row.cells,function(c,i){
+              var h=heads[i]||''; if(h==='SNo'||h==='Action') return null;
+              var cb=c.querySelector('input[type=checkbox]');
+              var f=c.querySelector('input:not([type=checkbox]),textarea,select');
+              var val=cb?(cb.checked?'Yes':'No'):(f?f.value:c.textContent.replace(/\s+/g,' ').trim());
+              return h+': '+val;
+            }).filter(function(x){return x;});
+            """.trimIndent()
+        ) as? JSONArray ?: return Staged(false, emptyList(), "Could not read the staged treatment back.")
+        val lines = (0 until rows.length()).map { rows.getString(it) }
+        return Staged(true, lines)
+    }
+
+    /** Presses Save on the site and answers its own "Are you sure" box. Call only after the doctor confirmed. */
+    suspend fun saveStaged(): Boolean {
+        if (jsValue("var b=document.querySelector('.total_nonSlotsItem_Save_btn'); if(!b) return false; b.click(); return true") != true) return false
+        delay(600)
+        waitFor(
+            "(function(){var ms=[].filter.call(document.querySelectorAll('.modal'),function(m){return /Are you sure want to Save/i.test(m.textContent)&&getComputedStyle(m).display!=='none';});" +
+                "if(!ms.length)return false;var b=ms[0].querySelector('a.c-btn.-primary,.c-btn.-primary,.btn-primary');if(!b)return false;b.click();return true;})()",
+            6000
+        )
+        delay(1500)
+        return true
     }
 }
