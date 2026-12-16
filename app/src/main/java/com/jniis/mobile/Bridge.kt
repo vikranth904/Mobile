@@ -696,12 +696,23 @@ class Bridge(private var web: WebView, private val cacheDir: File? = null) {
     }
 
     private suspend fun chooseDietCategory(cat: String) {
-        jsValue(
-            "var s=document.getElementById('DietCategoryList'); if(!s) return 0; s.value=" + JSONObject.quote(cat) +
-                "; if(window.jQuery){jQuery(s).trigger('change');}else{s.dispatchEvent(new Event('change',{bubbles:true}));} return 1;"
-        )
-        delay(1200)
-        waitFor("document.querySelector('#AllPatients_two tbody tr')", 6000)
+        val same = jsValue("var s=document.getElementById('DietCategoryList'); return !!s && s.value===" + JSONObject.quote(cat)) == true
+        if (!same) {
+            jsValue(
+                "var s=document.getElementById('DietCategoryList'); if(!s) return 0; s.value=" + JSONObject.quote(cat) +
+                    "; if(window.jQuery){jQuery(s).trigger('change');}else{s.dispatchEvent(new Event('change',{bubbles:true}));} return 1;"
+            )
+            delay(1500)
+        }
+        // Wait until the item rows are on the page and have stopped changing.
+        var last = -1; var stable = 0
+        val end = System.currentTimeMillis() + 10000
+        while (System.currentTimeMillis() < end && stable < 2) {
+            val n = (jsValue("return document.querySelectorAll('#AllPatients_two tbody tr').length") as? Number)?.toInt() ?: 0
+            if (n > 0 && n == last) stable++ else stable = 0
+            last = n
+            delay(400)
+        }
         expandTables()
     }
 
@@ -709,10 +720,25 @@ class Bridge(private var web: WebView, private val cacheDir: File? = null) {
     suspend fun dietItems(cat: String): List<Opt> {
         chooseDietCategory(cat)
         val v = jsValue(
-            "return [].map.call(document.querySelectorAll('#AllPatients_two tbody tr'),function(r){return [r.cells[0]?r.cells[0].textContent.trim():'',r.cells[1]?r.cells[1].textContent.trim():''];}).filter(function(a){return a[0]!=='';});"
+            "return [].map.call(document.querySelectorAll('#AllPatients_two tbody tr'),function(r){return [r.cells[0]?r.cells[0].textContent.trim():'',r.cells[1]?r.cells[1].textContent.trim():''];}).filter(function(a){return a[0]!=='' && a[1]!=='';});"
         ) as? JSONArray ?: return emptyList()
         return (0 until v.length()).map { Opt(v.getJSONArray(it).getString(0), v.getJSONArray(it).getString(1)) }
     }
+
+    suspend fun onTreatmentForm(): Boolean =
+        jsValue("return !!document.getElementById('order_date') && !!document.getElementById('treatmentList')") == true
+
+    /** One line describing what the hidden page holds, shown in error boxes so a failure can be diagnosed. */
+    suspend fun diag(): String = (jsValue(
+        """
+        function n(q){return document.querySelectorAll(q).length;}
+        var tl=document.getElementById('treatmentList');
+        var mods=[].filter.call(document.querySelectorAll('.modal'),function(m){return getComputedStyle(m).display!=='none'&&m.offsetHeight>0;}).length;
+        return location.pathname+' | treatment options: '+(tl?tl.options.length:'none')+' | order_date: '+n('#order_date')+
+          ' | diet category box: '+n('#DietCategoryList')+' | diet rows: '+n('#AllPatients_two tbody tr')+' | open boxes: '+mods+
+          ' | page text: '+document.body.innerText.replace(/\s+/g,' ').slice(0,200);
+        """.trimIndent()
+    ) as? String) ?: "(page did not answer)"
 
     /** Fills the site's diet order form for one item and reads what the site staged. Nothing is saved here. */
     suspend fun stageDiet(date: String, time: String, cat: String, code: String): Staged {

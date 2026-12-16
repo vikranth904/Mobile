@@ -573,7 +573,7 @@ class MainActivity : AppCompatActivity() {
             dCats = if (pg != null) bridge.dietCategories() else emptyList()
             busy(false)
             if (dTimes.isEmpty() || dCats.isEmpty()) {
-                showError("Cannot add a diet", "The diet form could not be read from the hospital page. Use the hospital site for now.")
+                showError("Cannot add a diet", "The diet form could not be read from the hospital page. Use the hospital site for now, and send this to your developer:\n\n" + bridge.diag())
                 return@launch
             }
             dDate = SimpleDateFormat("dd/MM/yyyy", Locale.US).format(Calendar.getInstance().time)
@@ -627,6 +627,15 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun pickDietItem() {
+        if (dItems.isEmpty()) {
+            busy(true)
+            lifecycleScope.launch {
+                val dg = bridge.diag()
+                busy(false)
+                showError("No diet items found", "The hospital page gave no items for this category. Send this to your developer:\n\n$dg")
+            }
+            return
+        }
         val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(8), dp(16), 0) }
         val q = EditText(this).apply { hint = "Search diet item"; setSingleLine() }
         val lv = ListView(this)
@@ -711,14 +720,18 @@ class MainActivity : AppCompatActivity() {
     private fun startAddTreatment() {
         busy(true)
         lifecycleScope.launch {
-            val pg = bridge.backToTreatment()
-            if (pg != null) treatmentPage = pg
-            addOpts = if (pg != null) bridge.nonSlotTreatments() else emptyList()
-            busy(false)
+            if (!bridge.onTreatmentForm()) {
+                val pg = bridge.backToTreatment()
+                if (pg != null) treatmentPage = pg
+            }
+            addOpts = bridge.nonSlotTreatments()
             if (addOpts.isEmpty()) {
-                showError("Cannot add a treatment", "The treatment list could not be read from the hospital page. Use the hospital site for now.")
+                val dg = bridge.diag()
+                busy(false)
+                showError("Cannot add a treatment", "The treatment list could not be read from the hospital page. Use the hospital site for now, and send this to your developer:\n\n$dg")
                 return@launch
             }
+            busy(false)
             addDate = SimpleDateFormat("dd/MM/yyyy", Locale.US).format(Calendar.getInstance().time)
             addPick = null; addM = false; addN = false; addG = false; addNote = ""
             showAddForm()
