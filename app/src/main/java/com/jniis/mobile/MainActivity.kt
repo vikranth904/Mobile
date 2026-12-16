@@ -630,9 +630,11 @@ class MainActivity : AppCompatActivity() {
         if (dItems.isEmpty()) {
             busy(true)
             lifecycleScope.launch {
-                val dg = bridge.diag()
+                dItems = bridge.readDietItems()
+                val dg = if (dItems.isEmpty()) bridge.diag() else ""
                 busy(false)
-                showError("No diet items found", "The hospital page gave no items for this category. Send this to your developer:\n\n$dg")
+                if (dItems.isEmpty()) showError("No diet items found", "The hospital page gave no items for this category. Send this to your developer:\n\n$dg")
+                else pickDietItem()
             }
             return
         }

@@ -706,7 +706,7 @@ class Bridge(private var web: WebView, private val cacheDir: File? = null) {
         }
         // Wait until the item rows are on the page and have stopped changing.
         var last = -1; var stable = 0
-        val end = System.currentTimeMillis() + 10000
+        val end = System.currentTimeMillis() + 30000
         while (System.currentTimeMillis() < end && stable < 2) {
             val n = (jsValue("return document.querySelectorAll('#AllPatients_two tbody tr').length") as? Number)?.toInt() ?: 0
             if (n > 0 && n == last) stable++ else stable = 0
@@ -719,6 +719,17 @@ class Bridge(private var web: WebView, private val cacheDir: File? = null) {
     /** Diet items (code to name) listed by the site for a category. */
     suspend fun dietItems(cat: String): List<Opt> {
         chooseDietCategory(cat)
+        val v = jsValue(
+            "return [].map.call(document.querySelectorAll('#AllPatients_two tbody tr'),function(r){return [r.cells[0]?r.cells[0].textContent.trim():'',r.cells[1]?r.cells[1].textContent.trim():''];}).filter(function(a){return a[0]!=='' && a[1]!=='';});"
+        ) as? JSONArray ?: return emptyList()
+        return (0 until v.length()).map { Opt(v.getJSONArray(it).getString(0), v.getJSONArray(it).getString(1)) }
+    }
+
+    /** Reads the diet items currently on the page, waiting for the slow site to fill the list. */
+    suspend fun readDietItems(): List<Opt> {
+        waitFor("document.querySelectorAll('#AllPatients_two tbody tr').length>0", 30000)
+        delay(800)
+        expandTables()
         val v = jsValue(
             "return [].map.call(document.querySelectorAll('#AllPatients_two tbody tr'),function(r){return [r.cells[0]?r.cells[0].textContent.trim():'',r.cells[1]?r.cells[1].textContent.trim():''];}).filter(function(a){return a[0]!=='' && a[1]!=='';});"
         ) as? JSONArray ?: return emptyList()
