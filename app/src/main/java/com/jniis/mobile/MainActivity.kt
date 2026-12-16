@@ -172,6 +172,7 @@ class MainActivity : AppCompatActivity() {
                 when (screen) {
                     "patient" -> backToList()
                     "add" -> showPatient("treatment")
+                    "adddiet" -> showPatient("diet")
                     else -> finish()
                 }
             }
@@ -388,12 +389,11 @@ class MainActivity : AppCompatActivity() {
         val body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(12), dp(16), dp(24)) }
         if (tab == "treatment") renderTreatment(body, p) else renderDiet(body)
         col.addView(ScrollView(this).apply { addView(body) }, LinearLayout.LayoutParams(-1, 0, 1f))
-        if (tab == "treatment") {
-            col.addView(LinearLayout(this).apply {
-                setPadding(dp(16), dp(8), dp(16), dp(16)); setBackgroundColor(BG)
-                addView(primaryButton("Add treatment") { startAddTreatment() }, LinearLayout.LayoutParams(-1, -2))
-            })
-        }
+        col.addView(LinearLayout(this).apply {
+            setPadding(dp(16), dp(8), dp(16), dp(16)); setBackgroundColor(BG)
+            if (tab == "treatment") addView(primaryButton("Add treatment") { startAddTreatment() }, LinearLayout.LayoutParams(-1, -2))
+            else addView(primaryButton("Add diet") { startAddDiet() }, LinearLayout.LayoutParams(-1, -2))
+        })
         show(col, "patient")
     }
 
@@ -553,8 +553,150 @@ class MainActivity : AppCompatActivity() {
                 s.addView(tv("${fmtDay(g("Date"))} ${g("Time")}".trim(), 12f, false, MUTED).apply { setPadding(0, 0, 0, dp(6)) })
             }
         }
-        body.addView(tv("Ordering diet is not in this version. Use the hospital site for that.", 12f, false, MUTED)
-            .apply { setPadding(0, dp(8), 0, 0) })
+    }
+
+    // ---------- Add diet with review before saving ----------
+    private var dTimes: List<Bridge.Opt> = emptyList()
+    private var dCats: List<Bridge.Opt> = emptyList()
+    private var dItems: List<Bridge.Opt> = emptyList()
+    private var dDate = ""
+    private var dTime: Bridge.Opt? = null
+    private var dCat: Bridge.Opt? = null
+    private var dPick: Bridge.Opt? = null
+
+    private fun startAddDiet() {
+        busy(true)
+        lifecycleScope.launch {
+            val pg = bridge.openDiet()
+            if (pg != null) dietPage = pg
+            dTimes = if (pg != null) bridge.dietTimes() else emptyList()
+            dCats = if (pg != null) bridge.dietCategories() else emptyList()
+            busy(false)
+            if (dTimes.isEmpty() || dCats.isEmpty()) {
+                showError("Cannot add a diet", "The diet form could not be read from the hospital page. Use the hospital site for now.")
+                return@launch
+            }
+            dDate = SimpleDateFormat("dd/MM/yyyy", Locale.US).format(Calendar.getInstance().time)
+            dTime = dTimes.first(); dCat = dCats.first(); dPick = null; dItems = emptyList()
+            loadDietItems()
+        }
+    }
+
+    private fun loadDietItems() {
+        val cat = dCat ?: return
+        busy(true)
+        lifecycleScope.launch {
+            dItems = bridge.dietItems(cat.value)
+            busy(false)
+            showDietForm()
+        }
+    }
+
+    private fun choose(title: String, opts: List<String>, onPick: (Int) -> Unit) {
+        AlertDialog.Builder(this).setTitle(title).setItems(opts.toTypedArray()) { _, i -> onPick(i) }
+            .setNegativeButton("Cancel", null).show()
+    }
+
+    private fun showDietForm() {
+        val p = current ?: return
+        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        col.addView(bar("Add diet", { showPatient("diet") }))
+        val body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(16), dp(16), dp(24)) }
+        body.addView(tv(p.name, 16f, true))
+        body.addView(tv("${p.code} · Bed ${p.room}", 12.5f, false, MUTED).apply { setPadding(0, 0, 0, dp(14)) })
+        body.addView(field("Order date", dDate) {
+            val parts = dDate.split("/")
+            val cal = Calendar.getInstance()
+            val y = parts.getOrNull(2)?.toIntOrNull() ?: cal.get(Calendar.YEAR)
+            val m = (parts.getOrNull(1)?.toIntOrNull() ?: (cal.get(Calendar.MONTH) + 1)) - 1
+            val d = parts.getOrNull(0)?.toIntOrNull() ?: cal.get(Calendar.DAY_OF_MONTH)
+            DatePickerDialog(this, { _, yy, mm, dd -> dDate = String.format(Locale.US, "%02d/%02d/%04d", dd, mm + 1, yy); showDietForm() }, y, m, d).show()
+        })
+        body.addView(field("Diet time", dTime?.text ?: "Choose") {
+            choose("Diet time", dTimes.map { it.text }) { dTime = dTimes[it]; showDietForm() }
+        })
+        body.addView(field("Category", dCat?.text ?: "Choose") {
+            choose("Category", dCats.map { it.text }) { dCat = dCats[it]; dPick = null; loadDietItems() }
+        })
+        body.addView(field("Diet item", dPick?.let { it.text } ?: "Choose diet item") { pickDietItem() })
+        body.addView(tv("Nothing is saved yet. You will see what the hospital system has staged and confirm it first.", 12f, false, MUTED)
+            .apply { setPadding(0, dp(6), 0, dp(10)) })
+        body.addView(primaryButton("Review") { reviewDiet() }, LinearLayout.LayoutParams(-1, -2))
+        col.addView(ScrollView(this).apply { addView(body) }, LinearLayout.LayoutParams(-1, 0, 1f))
+        show(col, "adddiet")
+    }
+
+    private fun pickDietItem() {
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(8), dp(16), 0) }
+        val q = EditText(this).apply { hint = "Search diet item"; setSingleLine() }
+        val lv = ListView(this)
+        var shown = dItems
+        fun refill(s: String) {
+            shown = dItems.filter { s.isBlank() || it.text.contains(s, true) }
+            lv.adapter = ArrayAdapter(this, android.R.layout.simple_list_item_1, shown.map { it.text })
+        }
+        refill("")
+        q.addTextChangedListener(object : TextWatcher {
+            override fun afterTextChanged(s: Editable?) { refill(s?.toString() ?: "") }
+            override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+        })
+        box.addView(q); box.addView(lv, LinearLayout.LayoutParams(-1, dp(360)))
+        val dlg = AlertDialog.Builder(this).setTitle("Diet item").setView(box).setNegativeButton("Cancel", null).create()
+        lv.setOnItemClickListener { _, _, pos, _ -> dPick = shown[pos]; dlg.dismiss(); showDietForm() }
+        dlg.show()
+    }
+
+    private fun reviewDiet() {
+        val pick = dPick; val time = dTime; val cat = dCat
+        if (pick == null || time == null || cat == null) { Toast.makeText(this, "Choose a diet item first.", Toast.LENGTH_SHORT).show(); return }
+        if (!Regex("\\d{2}/\\d{2}/\\d{4}").matches(dDate)) { Toast.makeText(this, "Check the order date.", Toast.LENGTH_SHORT).show(); return }
+        val p = current ?: return
+        busy(true)
+        lifecycleScope.launch {
+            bridge.openDiet() // clean copy of the page so nothing else is staged
+            val st = bridge.stageDiet(dDate, time.value, cat.value, pick.value)
+            busy(false)
+            if (!st.ok) {
+                showError("Not added", st.message)
+                bridge.openDiet()
+                return@launch
+            }
+            val msg = "Patient: ${p.name} (${p.code})\nOrder date: $dDate\nTime: ${time.text}\n\n" + st.lines.joinToString("\n") +
+                "\n\nThis is how the hospital system has staged it. Save it only if it is correct."
+            AlertDialog.Builder(this@MainActivity).setTitle("Check before saving").setMessage(msg).setCancelable(false)
+                .setPositiveButton("Save order") { _, _ -> saveDietOrder(pick) }
+                .setNegativeButton("Cancel") { _, _ ->
+                    busy(true)
+                    lifecycleScope.launch { bridge.openDiet(); busy(false); showDietForm() }
+                }.show()
+        }
+    }
+
+    private fun givenOnDate(pg: PatientPage?, date: String): Int {
+        val t = pg?.tables?.firstOrNull { tb -> tb.heads.any { it.startsWith("DietName") } } ?: return 0
+        val i = t.heads.indexOfFirst { it.startsWith("Date") }
+        return t.rows.count { it.size > 3 && it.getOrElse(i) { "" } == date }
+    }
+
+    private fun saveDietOrder(pick: Bridge.Opt) {
+        val before = givenOnDate(dietPage, dDate)
+        busy(true)
+        lifecycleScope.launch {
+            val pressed = bridge.saveDiet()
+            val pg = bridge.openDiet()
+            busy(false)
+            if (pg != null) dietPage = pg
+            val ok = pressed && givenOnDate(pg, dDate) > before
+            showPatient("diet")
+            AlertDialog.Builder(this@MainActivity)
+                .setTitle(if (ok) "Saved" else "Please check on the hospital site")
+                .setMessage(
+                    if (ok) "${pick.text} is now in this patient's diet for $dDate."
+                    else "I could not confirm that the diet was saved. Open the hospital site and check this patient before ordering again, so it is not ordered twice."
+                )
+                .setPositiveButton("OK", null).show()
+        }
     }
 
     // ---------- Add treatment (non-slot) with review before saving ----------

@@ -674,6 +674,117 @@ class Bridge(private var web: WebView, private val cacheDir: File? = null) {
         return Staged(true, lines)
     }
 
+    // ---- Add diet ----
+
+    suspend fun dietTimes(): List<Opt> {
+        val v = jsValue(
+            """
+            return [].map.call(document.querySelectorAll('input[name=DietTime]'),function(i){
+              var l=i.parentElement&&i.parentElement.querySelector('label');
+              return [i.value,(l?l.textContent:i.value).trim()];
+            });
+            """.trimIndent()
+        ) as? JSONArray ?: return emptyList()
+        return (0 until v.length()).map { Opt(v.getJSONArray(it).getString(0), v.getJSONArray(it).getString(1)) }
+    }
+
+    suspend fun dietCategories(): List<Opt> {
+        val v = jsValue(
+            "var s=document.getElementById('DietCategoryList'); if(!s) return null; return [].map.call(s.options,function(o){return [o.value,o.text.trim()];}).filter(function(a){return a[1]!=='' && a[1].indexOf('--')!==0;});"
+        ) as? JSONArray ?: return emptyList()
+        return (0 until v.length()).map { Opt(v.getJSONArray(it).getString(0), v.getJSONArray(it).getString(1)) }
+    }
+
+    private suspend fun chooseDietCategory(cat: String) {
+        jsValue(
+            "var s=document.getElementById('DietCategoryList'); if(!s) return 0; s.value=" + JSONObject.quote(cat) +
+                "; if(window.jQuery){jQuery(s).trigger('change');}else{s.dispatchEvent(new Event('change',{bubbles:true}));} return 1;"
+        )
+        delay(1200)
+        waitFor("document.querySelector('#AllPatients_two tbody tr')", 6000)
+        expandTables()
+    }
+
+    /** Diet items (code to name) listed by the site for a category. */
+    suspend fun dietItems(cat: String): List<Opt> {
+        chooseDietCategory(cat)
+        val v = jsValue(
+            "return [].map.call(document.querySelectorAll('#AllPatients_two tbody tr'),function(r){return [r.cells[0]?r.cells[0].textContent.trim():'',r.cells[1]?r.cells[1].textContent.trim():''];}).filter(function(a){return a[0]!=='';});"
+        ) as? JSONArray ?: return emptyList()
+        return (0 until v.length()).map { Opt(v.getJSONArray(it).getString(0), v.getJSONArray(it).getString(1)) }
+    }
+
+    /** Fills the site's diet order form for one item and reads what the site staged. Nothing is saved here. */
+    suspend fun stageDiet(date: String, time: String, cat: String, code: String): Staged {
+        chooseDietCategory(cat)
+        val d = JSONObject.quote(date); val t = JSONObject.quote(time); val c = JSONObject.quote(code)
+        val set = jsValue(
+            """
+            var d=document.querySelector('.diet_orderDate'); if(!d) return 'noform';
+            d.value=$d;
+            if(window.jQuery){jQuery(d).trigger('input').trigger('change').trigger('blur');}
+            var r=document.querySelector('input[name=DietTime][value='+$t+']'); if(!r) return 'notime';
+            r.click();
+            var rows=document.querySelectorAll('#AllPatients_two tbody tr');
+            for(var i=0;i<rows.length;i++){
+              if(rows[i].cells[0] && rows[i].cells[0].textContent.trim()===$c){
+                var b=rows[i].querySelector('.diet_order_modal_table_add_btn'); if(!b) return 'noadd';
+                b.click(); return 'ok';
+              }
+            }
+            return 'noitem';
+            """.trimIndent()
+        )
+        if (set != "ok") return Staged(false, emptyList(), "The diet form did not accept that item ($set). Nothing was saved.")
+        delay(1500)
+        val out = jsValue(
+            """
+            var ms=[].filter.call(document.querySelectorAll('.modal'),function(m){return getComputedStyle(m).display!=='none' && m.offsetHeight>0;});
+            if(ms.length){ return {modal:ms[0].innerText.replace(/\s+/g,' ').trim().slice(0,600)}; }
+            var save=document.querySelector('.added_deit_Save_btn'); if(!save) return {none:1};
+            var known=['AllPatientsProgressChart','AllPatients','AllPatients_two'];
+            var n=save.parentElement, tbl=null;
+            while(n && !tbl){
+              var ts=[].filter.call(n.querySelectorAll('table'),function(t){return known.indexOf(t.id)<0 && !/signature/.test(t.className);});
+              if(ts.length){tbl=ts[0];} else {n=n.parentElement;}
+            }
+            if(!tbl) return {none:1};
+            var heads=[].map.call(tbl.querySelectorAll('thead th'),function(h){return h.textContent.replace(/\s+/g,' ').trim();});
+            var lines=[].map.call(tbl.querySelectorAll('tbody tr'),function(r){
+              return [].map.call(r.cells,function(c,i){
+                var h=heads[i]||''; if(h==='SNo'||h==='Action'||h==='Sl.No'||h==='SlNo') return null;
+                var cb=c.querySelector('input[type=checkbox]');
+                var f=c.querySelector('input:not([type=checkbox]),textarea,select');
+                var val=cb?(cb.checked?'Yes':'No'):(f?f.value:c.textContent.replace(/\s+/g,' ').trim());
+                return (h?h+': ':'')+val;
+              }).filter(function(x){return x;}).join(' | ');
+            });
+            return {lines:lines};
+            """.trimIndent()
+        ) as? JSONObject ?: return Staged(false, emptyList(), "Could not read the staged diet back.")
+        if (out.has("modal")) {
+            return Staged(false, emptyList(),
+                "The hospital site opened a details box that this app cannot fill yet:\n\n" + out.getString("modal") +
+                    "\n\nPlease finish this diet order on the hospital site, and send this message to your developer.")
+        }
+        val arr = out.optJSONArray("lines") ?: return Staged(false, emptyList(), "The site did not show the staged diet. Nothing was saved.")
+        val lines = (0 until arr.length()).map { arr.getString(it) }.filter { it.isNotBlank() }
+        if (lines.isEmpty()) return Staged(false, emptyList(), "The site did not show the staged diet. Nothing was saved.")
+        return Staged(true, lines)
+    }
+
+    suspend fun saveDiet(): Boolean {
+        if (jsValue("var b=document.querySelector('.added_deit_Save_btn'); if(!b) return false; b.click(); return true") != true) return false
+        delay(600)
+        waitFor(
+            "(function(){var ms=[].filter.call(document.querySelectorAll('.modal'),function(m){return /Are you sure/i.test(m.textContent)&&getComputedStyle(m).display!=='none'&&m.offsetHeight>0;});" +
+                "if(!ms.length)return false;var b=ms[0].querySelector('a.c-btn.-primary,.c-btn.-primary,.btn-primary,.btn-success');if(!b)return false;b.click();return true;})()",
+            6000
+        )
+        delay(1500)
+        return true
+    }
+
     /** Presses Save on the site and answers its own "Are you sure" box. Call only after the doctor confirmed. */
     suspend fun saveStaged(): Boolean {
         if (jsValue("var b=document.querySelector('.total_nonSlotsItem_Save_btn'); if(!b) return false; b.click(); return true") != true) return false
