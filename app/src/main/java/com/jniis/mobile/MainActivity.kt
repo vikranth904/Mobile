@@ -391,8 +391,15 @@ class MainActivity : AppCompatActivity() {
         col.addView(ScrollView(this).apply { addView(body) }, LinearLayout.LayoutParams(-1, 0, 1f))
         col.addView(LinearLayout(this).apply {
             setPadding(dp(16), dp(8), dp(16), dp(16)); setBackgroundColor(BG)
-            if (tab == "treatment") addView(primaryButton("Add treatment") { startAddTreatment() }, LinearLayout.LayoutParams(-1, -2))
-            else addView(primaryButton("Add diet") { startAddDiet() }, LinearLayout.LayoutParams(-1, -2))
+            orientation = LinearLayout.VERTICAL
+            if (tab == "treatment") {
+                addView(primaryButton("Add treatment") { startAddTreatment() }, LinearLayout.LayoutParams(-1, -2))
+                addView(Button(this@MainActivity).apply {
+                    text = "Slot treatment (preview)"; isAllCaps = false; setTextColor(PRIMARY); textSize = 14f
+                    background = rounded(Color.WHITE, 14, PRIMARY); minHeight = dp(48); minimumHeight = dp(48)
+                    setOnClickListener { startSlotPreview() }
+                }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
+            } else addView(primaryButton("Add diet") { startAddDiet() }, LinearLayout.LayoutParams(-1, -2))
         })
         show(col, "patient")
     }
@@ -551,6 +558,34 @@ class MainActivity : AppCompatActivity() {
                     chip("${g("Serve Qty")} ${g("Serve UoM")}".trim())
                 ).apply { setPadding(0, dp(7), 0, dp(1)) })
                 s.addView(tv("${fmtDay(g("Date"))} ${g("Time")}".trim(), 12f, false, MUTED).apply { setPadding(0, 0, 0, dp(6)) })
+            }
+        }
+    }
+
+    // ---------- Slot treatment preview (reads only; nothing is booked) ----------
+    private fun startSlotPreview() {
+        busy(true)
+        lifecycleScope.launch {
+            if (!bridge.onTreatmentForm()) { val pg = bridge.backToTreatment(); if (pg != null) treatmentPage = pg }
+            val opts = bridge.slotTreatments()
+            busy(false)
+            if (opts.isEmpty()) { showError("No slot treatments", "The slot treatment list could not be read.\n\n" + bridge.diag()); return@launch }
+            val today = SimpleDateFormat("dd/MM/yyyy", Locale.US).format(Calendar.getInstance().time)
+            choose("Slot treatment", opts.map { it.text }) { i ->
+                busy(true)
+                lifecycleScope.launch {
+                    bridge.backToTreatment()
+                    val pr = bridge.probeSlots(today, opts[i].value)
+                    busy(false)
+                    val t = TextView(this@MainActivity).apply {
+                        text = if (pr == null) "The page did not answer." else
+                            "Treatment: ${opts[i].text}\nDate: $today\n\nSlots shown by the site:\n${pr.text.ifBlank { "(none yet)" }}\n\nBox: ${pr.modal.ifBlank { "(none)" }}\n\nTechnical details:\n${pr.html}"
+                        setTextIsSelectable(true); textSize = 12f; setPadding(dp(20), dp(8), dp(20), dp(8))
+                    }
+                    AlertDialog.Builder(this@MainActivity).setTitle("Slot preview (nothing is booked)")
+                        .setView(ScrollView(this@MainActivity).apply { addView(t) })
+                        .setPositiveButton("Close") { _, _ -> lifecycleScope.launch { bridge.backToTreatment() } }.show()
+                }
             }
         }
     }

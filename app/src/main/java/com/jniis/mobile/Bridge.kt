@@ -143,7 +143,7 @@ class Bridge(private var web: WebView, private val cacheDir: File? = null) {
     private suspend fun rawJs(code: String): String = withTimeoutOrNull(6000) {
         suspendCancellableCoroutine<String> { c ->
             web.evaluateJavascript(
-                "JSON.stringify((function(){try{$code}catch(e){return null}})())"
+                "JSON.stringify((function(){try{$code}catch(e){return 'ERR:'+(e&&e.message)}})())"
             ) { r -> if (c.isActive) c.resume(r ?: "null") }
         }
     } ?: "null"
@@ -628,16 +628,18 @@ class Bridge(private var web: WebView, private val cacheDir: File? = null) {
         val d = JSONObject.quote(date); val v = JSONObject.quote(value); val n = JSONObject.quote(note)
         val set = jsValue(
             """
-            var d=document.getElementById('order_date'); if(!d) return 'noform';
-            d.value=$d;
-            if(window.jQuery){jQuery(d).trigger('input').trigger('change').trigger('blur');}
-            var s=document.getElementById('treatmentList'); if(!s) return 'noform';
-            s.value=$v;
-            if(window.jQuery){jQuery(s).trigger('change');}else{s.dispatchEvent(new Event('change',{bubbles:true}));}
-            return 'ok';
+            var log=[];
+            var d=document.getElementById('order_date'); if(!d) return 'ERR: order date box missing';
+            try{ d.value=$d; if(window.jQuery){ jQuery(d).trigger('input').trigger('change'); } }catch(e){ log.push('date '+e.message); }
+            var s=document.getElementById('treatmentList'); if(!s) return 'ERR: treatment list missing';
+            try{
+              s.value=$v;
+              if(window.jQuery){ jQuery(s).trigger('change'); } else { s.dispatchEvent(new Event('change',{bubbles:true})); }
+            }catch(e){ return 'ERR: treatment select '+e.message; }
+            return 'ok'+(log.length?' ('+log.join('; ')+')':'');
             """.trimIndent()
-        )
-        if (set != "ok") return Staged(false, emptyList(), "The treatment form was not found on the page.")
+        ) as? String ?: "ERR: no answer from the page"
+        if (!set.startsWith("ok")) return Staged(false, emptyList(), "The treatment form could not be filled ($set).\n\n" + diag())
         val added = waitFor("document.querySelectorAll('.tbody_treatmentLists tr').length>0", 8000)
         if (!added) {
             val dup = jsValue("return /Already exists/i.test(document.body.innerText)") == true
@@ -820,6 +822,45 @@ class Bridge(private var web: WebView, private val cacheDir: File? = null) {
         )
         delay(1500)
         return true
+    }
+
+    // ---- Slot treatments: read-only preview of what the site shows ----
+
+    suspend fun slotTreatments(): List<Opt> {
+        waitFor("document.querySelector('#treatmentListtwo')", 10000)
+        val v = jsValue(
+            "var s=document.getElementById('treatmentListtwo'); if(!s) return null; return [].map.call(s.options,function(o){return [o.value,o.text.replace(/\\s+/g,' ').trim()];}).filter(function(a){return a[0]!=='' && a[1].indexOf('--')!==0;});"
+        ) as? JSONArray ?: return emptyList()
+        return (0 until v.length()).map { Opt(v.getJSONArray(it).getString(0), v.getJSONArray(it).getString(1)) }
+    }
+
+    data class SlotProbe(val text: String, val html: String, val modal: String)
+
+    /** Picks a slot treatment and date on the site so it shows its slot list. Reads only, never books. */
+    suspend fun probeSlots(date: String, value: String): SlotProbe? {
+        val d = JSONObject.quote(date); val v = JSONObject.quote(value)
+        val set = jsValue(
+            """
+            var d=document.getElementById('order_date'); if(!d) return 'ERR: order date box missing';
+            try{ d.value=$d; if(window.jQuery){ jQuery(d).trigger('input').trigger('change'); } }catch(e){}
+            var s=document.getElementById('treatmentListtwo'); if(!s) return 'ERR: slot list missing';
+            s.value=$v;
+            if(window.jQuery){ jQuery(s).trigger('change'); } else { s.dispatchEvent(new Event('change',{bubbles:true})); }
+            return 'ok';
+            """.trimIndent()
+        ) as? String
+        if (set != "ok") return SlotProbe("", "", "Could not select the slot treatment ($set)")
+        waitFor("(document.querySelector('.treatmentslots_pv_section')||{innerHTML:''}).innerHTML.length>20", 15000)
+        delay(800)
+        val o = jsValue(
+            """
+            var sec=document.querySelector('.treatmentslots_pv_section');
+            var ms=[].filter.call(document.querySelectorAll('.modal'),function(m){return getComputedStyle(m).display!=='none'&&m.offsetHeight>0;});
+            return {text:sec?sec.innerText.replace(/\s+/g,' ').trim().slice(0,1500):'', html:sec?sec.innerHTML.replace(/\s+/g,' ').slice(0,3500):'',
+                    modal:ms.length?ms[0].innerText.replace(/\s+/g,' ').trim().slice(0,800):''};
+            """.trimIndent()
+        ) as? JSONObject ?: return null
+        return SlotProbe(o.optString("text"), o.optString("html"), o.optString("modal"))
     }
 
     /** Presses Save on the site and answers its own "Are you sure" box. Call only after the doctor confirmed. */
